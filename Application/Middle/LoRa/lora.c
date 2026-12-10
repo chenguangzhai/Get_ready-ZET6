@@ -5,11 +5,15 @@
   *   1) 非阻塞。周期用 Timer_Expired 判，不许 HAL_Delay。
   *   2) 不假设一次读只给一行。DMA 是字节流，可能粘包也可能半包，
   *      所以按 '\n' 逐字节断帧，'\r' 直接跳过（PC 发 \r\n 或 \n 都行）。
-  *   3) 没数据不发。ok_cnt == 0 时宁可静默，也不发 0.0 误导对面。
+  *   3) 帧照发，数据是否有效由 flags 说明（v1 起）。
+  *      以前是 ok_cnt == 0 就静默，结果没接传感器时对面一帧都收不到、
+  *      分不清"没采到"和"设备没上电"。现在照发 0.00，flags bit0 = 0 表示无效。
   */
 #include "lora.h"
 #include "Adc_Knob.h"
 #include "board.h"
+#include "flash_param.h"   /* 帧里的设备号取自掉电参数 */
+#include "rc522.h"         /* flags bit2：当前有没有卡在场（只读缓存） */
 #include <stdio.h>
 #include <string.h>
 
@@ -37,47 +41,56 @@ static struct
   * FLASH 多几 KB；而 9600 波特率下也没有速度余量。
   * 整数拆位拼串又快又小，且不会打出 "25.200000" 这种多余位数。
   */
-static uint16_t lora_put_fixed1(char *dst, uint16_t cap, int32_t v10)
+static uint16_t lora_put_fixed2(char *dst, uint16_t cap, int32_t v100)
 {
     char     tmp[12];
     uint8_t  digits = 0U;
     uint16_t n = 0U;
-    int32_t  a = (v10 < 0) ? -v10 : v10;
+    int32_t  a = (v100 < 0) ? -v100 : v100;
     int      j;
 
-    /* 逐位取余，tmp 里是倒序：tmp[0] 是小数位，tmp[1..] 是整数位 */
+    /* 逐位取余，tmp 里是倒序：tmp[0] 是百分位，tmp[1] 是十位小数，tmp[2..] 是整数位 */
     do
     {
         tmp[digits++] = (char)('0' + (a % 10));
         a /= 10;
     } while ((a > 0) && (digits < (uint8_t)sizeof(tmp)));
 
-    /* 最坏长度 = 符号(1) + 整数位(digits>=1 时 digits-1 位，或补的 '0' 1 位)
-                   + 小数点(1) + 小数位(1)，统一按 digits + 2 + 符号 估，宁宽不窄 */
-    if ((uint16_t)(digits + 2U + ((v10 < 0) ? 1U : 0U)) > cap)
+    /* 最坏长度 = 符号 + 整数位 + 小数点 + 两位小数，宁宽不窄 */
+    if ((uint16_t)(digits + 3U + ((v100 < 0) ? 1U : 0U)) > cap)
     {
         return 0U;
     }
 
-    if (v10 < 0)
+    if (v100 < 0)
     {
         dst[n++] = '-';
     }
 
-    if (digits == 1U)
+    if (digits == 1U)                 /* 5 → "0.05" */
     {
-        dst[n++] = '0';               /* 5 → "0.5"，整数位补 0 */
+        dst[n++] = '0';
+        dst[n++] = '.';
+        dst[n++] = '0';
+        dst[n++] = tmp[0];
     }
-    else
+    else if (digits == 2U)            /* 42 → "0.42" */
     {
-        for (j = (int)digits - 1; j >= 1; j--)
+        dst[n++] = '0';
+        dst[n++] = '.';
+        dst[n++] = tmp[1];
+        dst[n++] = tmp[0];
+    }
+    else                              /* 2538 → "25.38" */
+    {
+        for (j = (int)digits - 1; j >= 2; j--)
         {
             dst[n++] = tmp[j];
         }
+        dst[n++] = '.';
+        dst[n++] = tmp[1];
+        dst[n++] = tmp[0];
     }
-
-    dst[n++] = '.';
-    dst[n++] = tmp[0];
     return n;
 }
 
@@ -89,33 +102,44 @@ static uint16_t lora_put_fixed1(char *dst, uint16_t cap, int32_t v10)
 static uint16_t lora_build_data(char *out, uint16_t cap, uint8_t seq,
                                 const mb_data_t *mb, uint16_t mv)
 {
-    /* 四舍五入到一位小数。负温度单独处理，先减 0.5 再取整，
-       否则 -5.34 会变成 -5.3（截断）而不是 -5.3（正确）的镜像错误。 */
-    int32_t  t10 = (int32_t)((mb->temp >= 0.0f) ? (mb->temp * 10.0f + 0.5f)
-                                               : (mb->temp * 10.0f - 0.5f));
-    int32_t  h10 = (int32_t)(mb->humi * 10.0f + 0.5f);
+    /* 四舍五入到两位小数。负温度单独处理，先减 0.5 再取整，
+       否则 -5.346 会变成 -5.34（截断）而不是 -5.35。 */
+    int32_t  t100 = (int32_t)((mb->temp >= 0.0f) ? (mb->temp * 100.0f + 0.5f)
+                                                : (mb->temp * 100.0f - 0.5f));
+    int32_t  h100 = (int32_t)(mb->humi * 100.0f + 0.5f);
+    const fp_params_t *p = FlashParam_Get();
+    uint8_t  flags = 0U;
     uint16_t n;
     uint16_t w;
     int      r;
 
-    r = snprintf(out, cap, "$D,%u,", (unsigned)seq);
+    /* flags 位定义（见协议文档 §2）：bit0 温湿有效 / bit1 光照有效 /
+       bit2 有卡在场 / bit3 存在未清除的采集错误 */
+    if (mb->ok_cnt > 0U)  { flags |= 0x01U; }
+    if (mb->lux > 0U)     { flags |= 0x02U; }
+    if (RC522_GetLastCard(0, 0) != 0U) { flags |= 0x04U; }
+    if (mb->err_cnt > 0U) { flags |= 0x08U; }
+
+    /* $D,1,<id>,<seq>,  —— ver 固定 1，接收端按逗号数区分新旧格式 */
+    r = snprintf(out, cap, "$D,1,%u,%u,", (unsigned)p->device_id, (unsigned)seq);
     if ((r <= 0) || ((uint16_t)r >= cap))
     {
         return 0U;
     }
     n = (uint16_t)r;
 
-    w = lora_put_fixed1(out + n, (uint16_t)(cap - n), t10);
+    w = lora_put_fixed2(out + n, (uint16_t)(cap - n), t100);
     if (w == 0U) { return 0U; }
     n = (uint16_t)(n + w);
 
     out[n++] = ',';
 
-    w = lora_put_fixed1(out + n, (uint16_t)(cap - n), h10);
+    w = lora_put_fixed2(out + n, (uint16_t)(cap - n), h100);
     if (w == 0U) { return 0U; }
     n = (uint16_t)(n + w);
 
-    r = snprintf(out + n, (size_t)(cap - n), ",%u\r\n", (unsigned)mv);
+    r = snprintf(out + n, (size_t)(cap - n), ",%lu,%u,%u\r\n",
+                 (unsigned long)mb->lux, (unsigned)mv, (unsigned)flags);
     if ((r <= 0) || ((uint16_t)r >= (uint16_t)(cap - n)))
     {
         return 0U;
@@ -170,8 +194,9 @@ uint8_t LoRa_ReportSensor(const mb_data_t *mb, uint16_t mv)
     char     buf[LORA_TX_LINE_MAX];
     uint16_t n;
 
-    /* 一次都没采成就别发：对面分不清「没采到」和「真的是 0」 */
-    if ((mb == NULL) || (mb->ok_cnt == 0U))
+    /* 没接传感器也照发：flags 的 bit0 = 0 已经说明"数据无效"，
+       对面不会把 0.00 当成真读数。只在指针非法时不发。 */
+    if (mb == NULL)
     {
         return 0U;
     }
