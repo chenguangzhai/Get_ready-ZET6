@@ -148,6 +148,23 @@ static void FlashParam_Test(void)
   }
 }
 
+/* ===== LED 心跳 =====
+   为什么放主循环而不是定时器中断：
+   1) 不跟 TIM2（按键 1ms 时基）抢优先级，也不用改 .ioc；
+   2) 更重要的诊断价值——**主循环一旦卡死在某个 while 里，灯就停在某个状态不动**。
+      串口卡死时你看不出"是没打印"还是"压根没跑"，但灯不再闪就一目了然。
+   500ms 翻转一次 = 一秒一个完整明暗周期，肉眼刚好能看清又不晃眼。
+   LED 低电平点亮，具体极性由 Board 层的 Effective_level 负责，这里不用管。 */
+static void Led_Heartbeat_Task(void)
+{
+  static uint32_t t_beat;
+
+  if (Timer_Expired(&t_beat, 500U) != 0U)
+  {
+    Board_GPIO_Toggle(LED1);
+  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -249,6 +266,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    Led_Heartbeat_Task(); /* LED1 每 500ms 翻转：板子活着的肉眼信号，卡死则停 */
     Adc_Knob_Task();   /* 旋钮：每 20ms 采一轮，LoRa 帧里的 mv 取的就是它 */
     /* Modbus_Poll();  暂时屏蔽：没接传感器时它每轮超时、err 一直涨，
        日志和 [STAT] 的 mb 字段都是噪音。接回传感器后去掉本行注释。 */
