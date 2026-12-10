@@ -296,6 +296,8 @@ int main(void)
       }
     }
 #endif
+
+    Board_Watchdog_Feed();  /* 喂狗放最后：这一圈所有任务都跑完才算"活着" */
   }
   /* USER CODE END 3 */
 }

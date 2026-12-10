@@ -3,6 +3,19 @@
 #include "stm32f1xx_hal.h"
 #include "main.h" 
 
+/* 看门狗：只有 CubeMX 生成 iwdg.c/h 之后才编进来。
+   用 __has_include 探测，好处是"还没 Generate Code"时也能编译通过（空函数），
+   不会因为少了 iwdg.h 就让整个工程挂掉。 */
+#if defined(__has_include)
+#  if __has_include("iwdg.h")
+#    include "iwdg.h"
+#    define BOARD_HAS_IWDG   1
+#  endif
+#endif
+#ifndef BOARD_HAS_IWDG
+#  define BOARD_HAS_IWDG     0
+#endif
+
 typedef struct
 {
   GPIO_TypeDef *GPIOx;
@@ -237,4 +250,19 @@ uint8_t Timer_Timeout(uint32_t *last, uint32_t timeout)
 		return 0U;
 	}
 	return ((Board_Millis() - *last) >= timeout) ? 1U : 0U;
+}
+
+/**
+  * 函    数：喂一次看门狗（主循环末尾每圈调一次）
+  * 参    数：无
+  * 返 回 值：无
+  * 注    意：IWDG 一旦由 MX_IWDG_Init() 启动就停不掉（这是它的设计），
+  *           所以主循环里**任何阻塞都可能触发复位**：单次阻塞超过 2s 要拆开。
+  *           已知的 20~40ms（Flash 擦写）远小于超时，安全。
+  */
+void Board_Watchdog_Feed(void)
+{
+#if BOARD_HAS_IWDG
+	(void)HAL_IWDG_Refresh(&hiwdg);
+#endif
 }

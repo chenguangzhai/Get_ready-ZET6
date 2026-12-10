@@ -59,4 +59,15 @@ void    Timer_Reset(uint32_t *last);
 uint8_t Timer_Expired(uint32_t *last, uint32_t period);
 uint8_t Timer_Timeout(uint32_t *last, uint32_t timeout);
 
+/* 五、看门狗：主循环末尾每圈喂一次
+ *
+ *    CubeMX 生成 iwdg.c 之后才真正生效（未生成时是空函数，不会编不过）。
+ *    超时约 2s（LSI 40kHz / 64 分频 / 重装 1250）；主循环一旦卡住不喂，
+ *    芯片自己复位 —— 比赛现场"程序跑飞但灯不闪"能自愈，不用人按复位键。
+ *
+ *    注意：喂狗放在主循环**末尾**，这样它同时证明"这一圈所有任务都跑完了"，
+ *          而不是"开头跑了一下就卡死"。
+ */
+void Board_Watchdog_Feed(void);
+
 #endif
