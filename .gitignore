@@ -14,5 +14,6 @@
 *.ept
 *.eide-template
 
-# ioc 改动前的回滚快照（临时文件，不进仓库）
+# ioc 快照：2026-12-10 起不再生成（改前用 git commit 代替，见 记忆/MEMORY.md）
+# 保留此规则只为防止临时备份被误提交
 *.ioc.bak_*
