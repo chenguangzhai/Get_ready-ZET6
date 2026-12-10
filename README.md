@@ -22,6 +22,7 @@ STM32F103ZET6 采集节点固件（HAL 库 + CubeMX），面向物联网赛题�
 | Buzzer | `Application/BSP/Buzzer` | PB9 | ✅ | 低电平有效的蜂鸣器，非阻塞响铃状态机 |
 | Fan | `Application/BSP/Fan` | PC6 = TIM8_CH1 | ✅ | 1kHz PWM 调速风扇，占空比 0~100 |
 | RC522 | `Application/BSP/RC522` | PC0/PC1/PB10/PB11/PC2 | ✅ | MFRC522 读卡，**软件 SPI**，读 UID + 卡号变化检测 |
+| FlashParam | `Application/BSP/FlashParam` | Flash 0x0807F000 / 0x0807F800 | 🧪 | 掉电保存参数（设备号/上报周期/阈值/站点码），**双页 A/B 交替**写，magic + CRC32 校验 |
 
 ### 中间层 Middle
 
@@ -69,10 +70,12 @@ STM32F103ZET6 采集节点固件（HAL 库 + CubeMX），面向物联网赛题�
 **未完成**：
 - 1.8 寸 TFT LCD（等驱动芯片型号与引脚定义）
 - 光照传感器（等一体式温湿度光照变送器）
-- 内部 Flash 保存参数（设备号、阈值、上报周期）
+- 内部 Flash 保存参数（**代码已完成，待实机验收**）
 - LED 指示与按键业务逻辑
 - RFID 业务层（卡号白名单 / 借还书）
 - 4G（EC20）上报（模块未到货）
+
+> 图例：✅ 已实机验证　⚠️ 代码可用但当前被屏蔽　🧪 代码完成、待实机验收
 
 ## 编译与烧录
 

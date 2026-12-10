@@ -35,6 +35,7 @@
 #include "buzzer.h"    /* 蜂鸣器：PB9，低电平响 */
 #include "fan.h"       /* 风扇 PWM：PC6 = TIM8_CH1 */
 #include "rc522.h"     /* RFID：软件 SPI，PC0(CS)/PC1(SCK)/PB10(MOSI)/PB11(MISO)/PC2(RST) */
+#include "flash_param.h" /* 掉电保存参数：片内 Flash 最后两页，A/B 交替 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -104,6 +105,49 @@ static void Key5_Test(void)
   }
 }
 
+/* ===== 掉电参数验收测试 =====
+   为什么用按键而不是自动跑：Flash 擦写会停顿 20~40ms，必须由人手在"确知没在干别的"
+   的时刻触发，否则可能打断串口收数。这也让"改值 → 断电 → 上电"这条验收链完全可控。
+     KEY_1(PA1，第 1 个键)长按：device_id + 1 并保存
+     KEY_2(PA4，第 2 个键)长按：恢复默认并保存
+   验完这节可以删，只保留 FlashParam_Init/Print。 */
+static void FlashParam_Test(void)
+{
+  if (Key_Check(KEY_1, KEY_LONG))
+  {
+    fp_params_t p = *FlashParam_Get();      /* 复制一份再改，不动内部缓存 */
+
+    p.device_id++;
+    if (p.device_id == 0U)
+    {
+      p.device_id = 1U;                     /* 0 是保留值，回绕到 1 */
+    }
+
+    if (FlashParam_Set(&p) != 0U)
+    {
+      printf("[FP] saved: id=%u\r\n", (unsigned)p.device_id);
+      FlashParam_Print();
+    }
+    else
+    {
+      printf("[FP] save FAILED (flash protected or erase error)\r\n");
+    }
+  }
+
+  if (Key_Check(KEY_2, KEY_LONG))
+  {
+    if (FlashParam_ResetToDefault() != 0U)
+    {
+      printf("[FP] reset to default ok\r\n");
+      FlashParam_Print();
+    }
+    else
+    {
+      printf("[FP] reset FAILED\r\n");
+    }
+  }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -166,6 +210,12 @@ int main(void)
      不会因为模块没插就让整块板子卡住（原例程的 while 死等会）。 */
   (void)RC522_Init();
 
+  /* 掉电参数：上电从片内 Flash 最后两页载入（A/B 交替，取 seq 最新的有效记录）。
+     没有有效记录时用默认值，并**不主动写 Flash**——没改过配置不消耗擦写寿命。
+     必须在 printf 可用（Uart_Init）之后调用，它内部会打一行来源说明。 */
+  (void)FlashParam_Init();
+  FlashParam_Print();
+
   /* 波特率自检：一眼看出 .ioc 有没有重新 Generate Code。
      LoRa(E22) 和 485 传感器都要求 9600；这里要是 115200，
      说明 CubeMX 没重新生成，通讯必然不通/乱码。 */
@@ -204,6 +254,7 @@ int main(void)
        日志和 [STAT] 的 mb 字段都是噪音。接回传感器后去掉本行注释。 */
     LoRa_Task();       /* LoRa：收 $PING 回 $P,<seq>；每 2s 上报一帧 $D */
     RC522_Task();      /* RFID：每 300ms 寻一次卡，读到新卡/换卡/拿开才打印 */
+    FlashParam_Test(); /* 掉电参数测试：KEY_1 长按 +1 保存，KEY_2 长按恢复默认 */
     Buzzer_Task();     /* 蜂鸣器：推进非阻塞蜂鸣状态机 */
     Key5_Test();       /* 第五键测试：验 PA7 是否接好，按下时响一声+风扇转 3 秒 */
 
