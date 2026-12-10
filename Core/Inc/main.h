@@ -63,6 +63,12 @@ void Error_Handler(void);
 #define LED2_GPIO_Port GPIOC
 #define LED3_Pin GPIO_PIN_15
 #define LED3_GPIO_Port GPIOC
+#define RC522_CS_Pin GPIO_PIN_0
+#define RC522_CS_GPIO_Port GPIOC
+#define RC522_SCK_Pin GPIO_PIN_1
+#define RC522_SCK_GPIO_Port GPIOC
+#define RC522_RST_Pin GPIO_PIN_2
+#define RC522_RST_GPIO_Port GPIOC
 #define KEY_0_Pin GPIO_PIN_1
 #define KEY_0_GPIO_Port GPIOA
 #define KEY_1_Pin GPIO_PIN_4
@@ -73,6 +79,12 @@ void Error_Handler(void);
 #define KEY_3_GPIO_Port GPIOA
 #define KEY_4_Pin GPIO_PIN_7
 #define KEY_4_GPIO_Port GPIOA
+#define RC522_MOSI_Pin GPIO_PIN_10
+#define RC522_MOSI_GPIO_Port GPIOB
+#define RC522_MISO_Pin GPIO_PIN_11
+#define RC522_MISO_GPIO_Port GPIOB
+#define BEEP_Pin GPIO_PIN_9
+#define BEEP_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

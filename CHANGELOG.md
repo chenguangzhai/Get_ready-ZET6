@@ -279,3 +279,364 @@ Poll+Get 两次的写法在扫描模式下失效，两次都读到 Rank1(PA0)。
 - 实机验收：转 PC3 第二路应独立变化；固定 PA0 转 PC3，PA0 纹丝不动（不串扰判据）。
 - 副作用：运行时 ADC 配置与 CubeMX 生成值不同（生成的是 SCAN+2，运行时改成单通道），
   但改动在 USER 模块内，重新 Generate Code 不会冲掉。若以后想用 DMA 采序列，需重写本模块。
+
+---
+
+## 2026-12-08 20:46 — 接入 Modbus 温湿度传感器与 LoRa 上报，清掉旋钮测试代码
+
+### 问题
+
+旋钮验证完，`main.c` 里还挂着 `Knob_Test()` 每 20ms 刷两行毫伏值，会淹没后续采集日志。
+同时按《下一阶段计划》要进 T1（Modbus 采集）与 T2（节点→4G 链路，用户选定走 LoRa），
+工程里这两块都还没有：`Application/Middle/` 下只有 Key。
+
+另一个隐藏前提：UART4 与 USART1 生成出来都是 115200，
+而 485 传感器和 E22 模块都要 9600，不改就是"收不到/乱码"。
+
+### 改动
+
+- `ZET6_Project.ioc` — `UART4.BaudRate=9600`、`USART1.BaudRate=9600` 写入 IPParameters
+  （备份 `ZET6_Project.ioc.bak_20261208_3`）。改在 CubeMX 源头而不是 usart.c 生成区，
+  否则下次 Generate Code 就被冲回 115200。USART2 保持 115200 当日志口。
+
+- `Application/Middle/Modbus/modbus_rtu.{c,h}` — 从 `template_c8t6` 整份移植，只动三处：
+  1. `uart.h` → `uart_app.h`，`MB_UART_CH` 由 `UART_3` 改为 `UART_Modbus`（挂 UART4 PC10/PC11）；
+  2. 删掉 `board_config.h` 依赖与 `Board_Rs485_De(1/0)` 两句 —— 赛板 MAX13487 与
+     用户手上的 TTL 转 485 模块都是自动收发切换，没有 DE 脚要控；
+  3. 头注释改成 ZET6 的三口分配。
+  CRC/组帧/校验/非阻塞状态机/自检逻辑一个字未改（模板里已实机验证过）。
+  配置沿用现场那台变送器：`MB_SWAP_TH=1`（0x0000 湿度、0x0001 温度）、`MB_HAS_LIGHT=0`。
+
+- `Application/Middle/LoRa/lora.{c,h}` — 新写。接口与帧格式照 `docs/LORA_PLAN.md` 第 7 节：
+  `$D,<seq>,<t>,<h>,<mv>\r\n` 上行、`$PING` → `$P,<seq>` 下行；挂 `UART_Network`(USART1) 9600。
+  关键取舍：
+  1. 不复用 `_draft_lora_20261119` 那份 315 行二进制草稿（AA55+CRC16），按文档结论重写 ——
+     改成 ASCII 后那份只剩空壳；且 E22 空口自带 FEC/CRC，应用层不必再叠校验；
+  2. 数值格式化不用 `%f`，`lora_put_fixed1()` 按整数拆位拼一位小数，避免拖入软浮点；
+  3. `mb->ok_cnt == 0` 时不发帧，否则对面分不清"没采到"和"真的是 0"；
+  4. 按 `\n` 逐字节断帧、`\r` 跳过，不假设一次 `Uart_Read` 只给一行（DMA 会粘包）。
+
+- `Core/Src/main.c` — 删 `Knob_Test()` 及其调用；保留 `Adc_Knob_Task()`（LoRa 帧里的 mv 靠它刷新）；
+  上电加波特率自检打印、`Modbus_SelfTest()` 结果打印、`LoRa_Init()`；
+  主循环改成 `Adc_Knob_Task() → Modbus_Poll() → LoRa_Task()`，另加每 5s 一行 `[STAT]`
+  （ok/err/last_err/lora 收发计数）——成功才打 `[MB]`，一条不出时靠这行区分"没响应"和"CRC 错"。
+
+### 验证
+
+- `modbus_rtu.c` / `lora.c` / `main.c` 用 EIDE 自带 arm-none-eabi-gcc 做
+  `-fsyntax-only -Wall -Wextra`，三个文件零错误零警告。未生成 bin、未烧录（按约定用户自行编译）。
+- EIDE 的 `.eide/eide.yml` 用 `srcDirs: [Core, Drivers, Application]` 递归 glob，
+  且会自动为含头文件的目录加 `-I`（旧日志里能看到 `-IApplication/BSP/Board` 等），
+  所以新增 Modbus / LoRa 两个目录**不需要改任何构建配置**。
+- LoRa 逻辑另外在电脑上用主机 gcc 跑了 6 项单元测试（假 Uart_Write 抓字节）：
+  正常值 / 负温度 / 整数位补 0 / 空数据不发 / `$PING` 应答 / 分片到达
+  （先 `$PI` 再 `NG\n` 也能拼成一帧）——全部 PASS。
+
+### 遗留
+
+- **用户必须 CubeMX Generate Code**，否则 `usart.c` 里仍是 115200；上电日志
+  `[UART] lora(USART1)=115200` 就是没生成的证据。
+- 实机验收：① Modbus 接 TTL 转 485 后看 `[MB] raw0= raw1= -> T.. H..`；
+  ② 串口助手 9600 接另一片 E22 看每 2s 一行 `$D,...`；③ 发 `$PING` 收 `$P,<seq>`。
+- `MB_DEBUG_PRINT` / `LORA_LOG_EN` 目前都是 1，定版前按需改 0。
+
+---
+
+## 2026-12-09 20:45 — 新增蜂鸣器与风扇 PWM 底层，附第五按键验收测试
+
+### 问题
+
+用户要求先补齐底层驱动（业务代码暂不写），点名蜂鸣器、风扇，并顺带验收此前未接线的第五键（PA7）。
+两块外设此前完全没代码：`.ioc` 只配了 22 项，PB9 / PC6 / TIM8 均空闲；
+第五键虽已在 board 输入表（KEY_4=PA7）且 Key 状态机在跑，但主循环无人调 `Key_Check`。
+
+### 改动
+
+- `Application/BSP/Buzzer/{buzzer.c,buzzer.h}` — 新模块。PB9 推挽输出、低电平响
+  （沿用官方同板例程 `调速风扇/HARDWARE/BEEP` 的极性）；提供 `Buzzer_On/Off/Toggle`
+  与非阻塞 `Buzzer_Beep(on_ms,off_ms,times)` + `Buzzer_Task()`。
+  有效电平抽成 `BUZZER_ACTIVE_LEVEL` 宏：现场若上电常响，改一个宏即可翻极性。
+  模块内开 GPIOB 时钟并配引脚，不走 CubeMX，免去重新 Generate Code。
+
+- `Application/BSP/Fan/{fan.c,fan.h}` — 新模块。PC6 = TIM8_CH1，模块内运行时自配
+  TIM8（PSC=71 / ARR=999 → 1kHz）+ PC6 复用推挽，不碰 .ioc 与生成区。
+  用 PWM1 + 高极性（占空比越大转越快），与 `Fan_SetDuty(0~100)` 百分比口径一致；
+  官方例程用 PWM2 是配可调灯的，风扇这样更直观。
+  高级定时器主输出 MOE 由 `HAL_TIM_PWM_Start()` 内部自动开，无需手动调。
+
+- `Core/Src/main.c` — include 两个新头；初始化序列加 `Buzzer_Init()` / `Fan_Init()`；
+  主循环加 `Buzzer_Task()` 与 `Key5_Test()`。
+  `Key5_Test()`：短按 KEY_5 → 蜂鸣 100ms 一次 + 风扇 50% 转 3 秒；双击 → 风扇停。
+  一次按键同时验收第五键、蜂鸣器、风扇三样，验完可删本节及调用。
+
+### 验证
+
+- EIDE 自带 arm-none-eabi-gcc 对 `buzzer.c` / `fan.c` / `main.c` 跑
+  `-fsyntax-only -Wall -Wextra`，三个文件零错误零警告。
+- 静态核对：main.c 中 6 个新调用在两个模块里都有定义；`KEY_5/KEY_SINGLE/KEY_DOUBLE`
+  宏在 `Key.h` 中存在。
+- 未生成 bin、未烧录（按约定由用户自行编译）。
+
+### 遗留
+
+- **接线须按原理图**：蜂鸣器 PB9（智能节点板 B1+R68）；风扇 OUT1=PC6 → R1(1k) →
+  Q1 AO3400A → CN1，风扇另一端接 +5V；第五键 PA7 → 按键 → GND（board 内部上拉）。
+  练手板若没焊蜂鸣器/没接风扇，代码照跑但听不到/看不到动，需量 PB9 / PC6 电平验收。
+- 第五键此前未焊未接，实机前先确认 PA7 已接线；测试通过后在 main.c 删掉 `Key5_Test()`。
+- 用户尚未确认手上是否有风扇与蜂鸣器硬件——软件已就绪，属“待硬件验收”。
+
+---
+
+## 2026-12-09 20:50 — 把蜂鸣器与风扇外设配置写进 .ioc（改源头，不再模块内自配）
+
+### 问题
+
+用户明确要求：以后新增外设一律从 `ZET6_Project.ioc` 配置、由 CubeMX 生成代码，
+不再用模块内运行时自配的方式。上一轮的蜂鸣器(PB9)与风扇(TIM8_CH1/PC6)是运行时自配的，
+.ioc 里没有对应配置，需要补到源头。
+
+### 改动
+
+- `ZET6_Project.ioc`（备份 `.bak_20261209_2049`）——三处新增：
+  1. `Mcu.IP9=TIM8`、`IPNb` 9→10；`Mcu.Pin22=PB9`、`Pin23=PC6`、
+     `Pin24=VP_TIM8_VS_ClockSourceINT`、`PinsNb` 22→25。
+  2. `PB9`：GPIO_Output、标签 `BEEP`、PinState=SET（空闲不响，对应低有效蜂鸣器）。
+     `PC6`：Mode=`PWM Generation CH1`、Signal=`TIM8_CH1`。
+  3. `TIM8`：PSC=71 / ARR=999 / CH1=PWM_Generation（1kHz，与 fan.c 运行时值一致）；
+     虚拟时钟源 `VP_TIM8_VS_ClockSourceINT`；`functionlistsort` 追加 `9-MX_TIM8_Init`。
+- `记忆/MEMORY.md` — 新增工作约定「外设配置一律从 .ioc 加，不再模块内运行时自配」，
+  含"改前备份 + 改后结构校验 + Generate Code 后检查衔接"三条。
+
+### 验证
+
+- Python 结构校验：无重复键；Pin0~24 连续且 PinsNb=25；IP0~9 连续且 IPNb=10；
+  PB9/PC6/TIM8 各关键键值齐全；functionlistsort 含 MX_TIM8_Init。全部通过。
+- 未跑 CubeMX Generate Code（按约定由用户在 IDE 里操作）。
+
+### 遗留（关键）
+
+- **用户必须在 CubeMX 打开 .ioc → Generate Code**，之后 `tim.c/h` 会出现 `htim8`/`MX_TIM8_Init()`，
+  `gpio.c` 会出现 `BEEP_Pin/BEEP_GPIO_Port`，`main.c` 初始化序列会多一行 `MX_TIM8_Init()`。
+- **Generate Code 后需收尾**：当前 `fan.c`/`buzzer.c` 仍是运行时自配，会与生成的外设重复配置
+  （参数一致、暂不崩，但违反"从 .ioc 加"的规矩）。下一步把两个模块改成消费生成的
+  `htim8` 与 `BEEP_Pin`，删掉模块内开时钟/配引脚的代码。
+- USER CODE 区已确认 KeepUserCode=true，Generate Code 不会冲掉 Buzzer_Init/Fan_Init/Key5_Test 调用。
+
+---
+
+## 2026-12-09 21:20 — 修正 .ioc 里 TIM8_CH1 被 CubeMX 误判为触发输入的问题
+
+### 问题
+
+用户 Generate Code 后检查发现：BEEP 引脚、htim8、USER CODE 都正确保留，
+但 TIM8 初始化里只有 `HAL_TIM_Base_Init`、没有 PWM 通道配置，
+且 `MX_TIM8_Init` 的 MSP 把 PC6 配成了 `GPIO_MODE_INPUT`。
+根因：上次手写的 `.ioc` 里 `PC6.Signal=TIM8_CH1` 被 CubeMX 重新打开后解析成了
+`S_TIM8_CH1`（S_ 前缀 = 从模式触发输入），SH 行变成 `TriggerSource_TI1ED`，
+于是 TIM8 被当成触发源而非 PWM 输出——PWM 通道键 `TIM8.Channel-1\#PWM_Generation`
+虽在文件里，但 CubeMX 不认这个信号组合。
+
+### 改动
+
+- `ZET6_Project.ioc`（备份 `.bak_20261209_2120`）——两处修正：
+  1. `PC6.Signal=S_TIM8_CH1` → `PC6.Mode=PWM Generation CH1` + `PC6.Signal=TIM8_CH1`。
+  2. `SH.S_TIM8_CH1.0=...,TriggerSource_TI1ED` → `SH.TIM8_CH1.0=TIM8_CH1,PWM`，
+     `SH.S_TIM8_CH1.ConfNb` → `SH.TIM8_CH1.ConfNb`。
+  - 保留 `TIM8.Channel-1\#PWM_Generation=TIM_CHANNEL_1` 与 PSC71/ARR999。
+
+### 验证
+
+- grep 确认 `S_TIM8_CH1` / `TriggerSource` 零残留；PC6 信号/模式、SH 行、PWM 通道键齐全。
+- Python 结构校验：无重复键，Pin0~24 连续且 PinsNb=25。
+
+### 遗留
+
+- **用户需再次 Generate Code**，然后检查 `tim.c` 里 `MX_TIM8_Init` 应出现
+  `HAL_TIM_PWM_Init` + `HAL_TIM_PWM_ConfigChannel`，MSP 里 PC6 应为 `GPIO_MODE_AF_PP`
+  （当前是 `GPIO_MODE_INPUT`，生成后应改变）。
+- 若 CubeMX 仍解析错误，则改用 GUI 手动点选：PC6 → TIM8_CH1 → PWM Generation CH1。
+- Generate Code 后仍需收尾：fan.c/buzzer.c 改用 htim8/BEEP_Pin，去掉模块内自配。
+
+---
+
+## 2026-12-09 21:05 — 暂时屏蔽 Modbus 日志（现场没接传感器）
+
+### 问题
+
+用户实机验第五键：蜂鸣器响、日志 `[KEY5] SINGLE -> beep once + fan 50%` / `[KEY5] fan off after 3s`
+都正常，但电机不转。排查发现接线问题是用户把电机一端接 5V、一端直接接 PC6——
+MCU 引脚带不动电机且有 5V 倒灌风险（已在回复里给出正确接法：需经 MOS 管/驱动模块 + 共地）。
+同时用户要求：**当前没接温湿度传感器，先把读温湿度的日志屏蔽**，避免超时噪音干扰验收。
+
+### 改动
+
+- `Core/Src/main.c` 三处（都标注「暂时屏蔽 / 接回传感器后恢复」）：
+  1. 上电 `Modbus_SelfTest()` 打印块用 `#if 0` 包起来。
+  2. 主循环 `Modbus_Poll();` 注释掉——没接传感器时它每轮超时、err 一直涨。
+  3. `[STAT]` 行去掉 mb 三个字段（ok/err/last），只留 lora tx/rx；
+     启动提示改为 `[APP] lora(USART1) ready (modbus log muted)`。
+  - 没有删 modbus 模块、没有改 .ioc、没有动接线——只屏蔽日志调用，恢复时去掉注释/#if 0 即可。
+
+### 验证
+
+- EIDE arm-none-eabi-gcc 对 `main.c` 跑 `-fsyntax-only -Wall -Wextra`，零错误零警告。
+- 未生成 bin、未烧录（按约定用户自行编译）。
+
+### 遗留
+
+- 电机不转是**硬件接线问题**，不是代码问题：PC6 只输出 PWM 信号，必须经 N-MOS（如 AO3400A）
+  或驱动模块（TB6612/L298N）才能带电机，且外部电源 GND 要与 MCU GND 共地。
+  按用户规矩「接线以原理图为准、改线先请示」，本次只给方案未动硬件。
+- 用户需验证 PC6 是否因 5V 倒灌受损：按第五键 3 秒内量 PC6 对 GND，应在 0~3.3V 间变化。
+- 接回温湿度传感器后，恢复上述三处屏蔽。
+
+---
+
+## 2026-12-09 21:27 — CubeMX GUI 配置成功，fan/buzzer 收尾统一到生成外设
+
+### 问题
+
+用户在 CubeMX GUI 里手动点选 PC6 → TIM8_CH1 → PWM Generation CH1 并 Generate Code，
+验证生成结果正确（`MX_TIM8_Init` 含 `HAL_TIM_PWM_Init` + `HAL_TIM_PWM_ConfigChannel`，
+`HAL_TIM_MspPostInit` 把 PC6 配成 `GPIO_MODE_AF_PP`；`gpio.c` 里 BEEP_Pin 已是输出）。
+此前 fan.c/buzzer.c 仍是运行时自配，与生成代码重复配置同一外设，需收尾。
+
+### 改动
+
+- `Application/BSP/Fan/fan.c` — 删掉本地 `s_htim8` 与全部开时钟/配 GPIO/配时基代码，
+  改用生成代码的 `htim8`（`#include "tim.h"`）；`Fan_Init` 只调 `HAL_TIM_PWM_Start`
+  并默认 `Fan_Off()`；占空比映射的 ARR 从 `htim8.Init.Period` 动态读，不再写死 999。
+- `Application/BSP/Fan/fan.h` — 删掉 `FAN_PWM_PRESCALER/PERIOD` 两个宏（频率现由 .ioc 管，
+  两处定义会漂移）。
+- `Application/BSP/Buzzer/buzzer.c` — 删掉开 GPIOB 时钟与 HAL_GPIO_Init，
+  三处电平操作改用生成的 `BEEP_Pin/BEEP_GPIO_Port`（`#include "main.h"`）。
+- `Core/Src/main.c` — 更新初始化注释，反映"引脚/时基已由 CubeMX 配好"。
+
+### 验证
+
+- 三个 .c 跑 `-fsyntax-only -Wall -Wextra` 全零错误零警告。
+- grep 检查 `s_htim8`/`__HAL_RCC_TIM8_CLK_ENABLE`/`FAN_PWM_PRESCALER`/`GPIO_PIN_9` 等自配残留：无。
+- 未生成 bin、未烧录（按约定用户自行编译）。
+
+### 遗留
+
+- 需重新编译烧录，复验第五键：蜂鸣器响 + PC6 应有 1.65V（50% 占空比）3 秒后归零。
+- 温湿度日志仍屏蔽中，接回传感器后恢复。
+- 1.8 寸 LCD、RFID 未动；按新规矩走 .ioc → GUI → Generate Code。
+
+## 2026-12-09 21:40 — 暂时屏蔽 LoRa（用户要求，日志去噪）
+
+### 为什么
+
+用户实机复验第五键通过（日志 `[KEY5] SINGLE -> beep once + fan 50%`、
+`[KEY5] fan off after 3s`），确认「收尾统一到生成外设」没弄坏功能。
+随后要求「把 LoRa 也暂时屏蔽」——当前不做空口上报，5s 一条的
+`[STAT] lora tx=0 rx=0` 纯属噪音，干扰后续调 LCD。
+
+### 改了什么
+
+- `Application/Middle/LoRa/lora.h` — `LORA_ENABLE` 由 `1` 改 `0`。
+  模块自带兜底：整段编掉，`LoRa_Init/Task/SendLine/ReportSensor/TxCount/RxCount`
+  全部变空实现，收发日志也不打。注释写明日期、原因、恢复方法（只改这一个宏）。
+- `Core/Src/main.c` — ① 注释掉 `[APP] lora(USART1) ready` 这句（关了还报 ready 会误导；
+  `LoRa_Init()` 调用保留，它已是空函数，恢复时 main.c 无需改）；② 每 5s 的 `[STAT] lora tx/rx`
+  整块用 `#if 0` 屏蔽（关掉后恒为 0）。
+
+### 设计取舍
+
+选 lora.h 的总开关而不是在 main.c 里逐处注释：恢复只需改 1 个值，
+不会出现「改了 5 处漏 1 处」；且 `.c` 里 `#else` 分支已提供全部空实现，不会链接失败。
+
+### 验证
+
+- `Core/Src/main.c`、`Application/Middle/LoRa/lora.c` 跑 `-fsyntax-only -Wall -Wextra`：
+  零错误零警告（EIDE 内置 arm-none-eabi-gcc，cortex-m3/thumb）。
+- 未生成 bin、未烧录（按约定用户自行编译）。
+
+### 遗留
+
+- 下次开机日志应只剩 `Hello, ZET6!`、蜂鸣器/风扇行、波特率自检行 + 按键事件，无 lora/STAT 行。
+- LoRa 恢复：`lora.h` 的 `LORA_ENABLE` 改回 1，再取消 main.c 里那条 printf 注释。
+- 温湿度日志仍屏蔽；1.8 寸 LCD 待屏型号与引脚。
+
+## 2026-12-10 08:45 — 接入 RC522（MFRC522）读卡，软件 SPI + 任务书引脚
+
+### 为什么
+
+第 5 键实机验过、LoRa 已屏蔽，1.8 寸屏卡在「型号 + 引脚」信息上；用户手上有 RC522，
+要求在练手板上先跑通读卡。用户明确批准：「帮我把参考例程修改成适合我用的例程，
+接线按任务书方案，然后加到我这个工程里，并进行测试」。
+
+### 改了什么
+
+- `ZET6_Project.ioc` — 新增 5 个 GPIO（备份 `ZET6_Project.ioc.bak_20261210_0830`）：
+  PC0=RC522_CS（输出，初值高）、PC1=RC522_SCK（输出，初值低）、
+  PC2=RC522_RST（输出，初值高）、PB10=RC522_MOSI（输出，初值低）、
+  PB11=RC522_MISO（输入，上拉）。`Mcu.PinsNb` 25→30，Pin 编号 0..29 连续。
+- `Application/BSP/RC522/rc522.h`（新建）— 引脚表/为什么软 SPI/寄存器与命令字定义、
+  对外 4 个接口（Init / ReadVersion / ReadUid / Task）、`RC522_LOG_EN`/`RC522_POLL_MS`/
+  `RC522_SPI_DELAY_US` 三个现场可调宏。
+- `Application/BSP/RC522/rc522.c`（新建）— 移植参考例程（实验11）的寄存器读写、
+  复位、射频配置、寻卡/防冲突/选卡流程；改动四处：
+  ① 引脚改为任务书方案；② 延时改用 `Delay_Us`/`Delay_Ms`/`Board_Millis`；
+  ③ 删掉例程里 LCD/BEEP/USART 直调与 `GPIOF->BSRR` 那套另一版硬件的宏；
+  ④ **复位等待加 50ms 超时**——原例程 `while (ReadRawRC(CommandReg) & 0x10);`
+     在 SPI 不通时会死循环，开机就卡死，这是必须修的移植缺陷。
+- `Core/Src/main.c` — include `rc522.h`；`(void)RC522_Init();` 放在 Fan_Init 之后；
+  主循环加 `RC522_Task();`。
+
+### 设计取舍
+
+- **不做运行时 GPIO 配置**：模式/上下拉/时钟全由 `.ioc` 生成的 `MX_GPIO_Init()` 负责，
+  驱动只读写电平，符合「外设从 .ioc 加」的规矩。代价是必须先 Generate Code，
+  否则引脚宏不存在——`.c` 里用 `#error` 给出人话提示，而不是让编译器报一堆未定义符号。
+- **软 SPI 半周期 2us（约 160kHz）**：杜邦线长或读卡不稳时把 `RC522_SPI_DELAY_US` 加大即可。
+- **日志只在事件发生时打**（新卡 / 换卡 / 卡拿走），不是每 300ms 刷一行，
+  避免又把日志变噪音（和 LoRa/Modbus 屏蔽的动机一致）。
+- **读卡失败默认静默**：天线区没卡是常态，不算错误。
+
+### 验证
+
+- `rc522.c`、`main.c` 跑 `-fsyntax-only -Wall -Wextra`：零错误零警告
+  （临时用 `-D` 模拟 Generate Code 后的引脚宏，见日志）。
+- `.ioc` 结构校验：Pin 编号 0..29 连续、30 条与 `PinsNb` 一致、无重复键。
+- **未生成 bin、未烧录**（按约定用户自行编译）。
+
+### 遗留
+
+- 用户需在 CubeMX 里打开 `ZET6_Project.ioc` → **Generate Code** → EIDE 编译烧录。
+- MISO/RST 与 PB11/PC2 的对应关系仍属"任务书值"，若读卡失败先换这两根线（不烧硬件）。
+- 上赛板时 PB10/PB11 并着 MAX13487 的 485 收发器，届时注意 485 总线干扰。
+- 只做到"读 UID"，借还书等业务逻辑等选题定了再说。
+
+## 2026-12-10 08:56 — RC522 读卡后补发 HALT，修「卡贴着不动也报 card removed」
+
+### 为什么
+
+实机日志出现 UID → card removed → UID 交替，用户确认「卡一直靠近不动也会这样」。
+根因是 ISO14443A 的卡被 SELECT 后进入 ACTIVE 态，不再应答寻卡命令（REQA/WUPA），
+所以下一次轮询寻不到 → 程序判定"卡被拿走"；但卡仍在射频场内，之后又被重新激活 → 再读到。
+不是接线问题，也不是软 SPI 时序问题（UID/CRC/BCC 全部校验通过）。
+
+### 改了什么
+
+- `Application/BSP/RC522/rc522.c` — 新增 `PcdHalt()`（发 0x50 0x00 + CRC），
+  在 `RC522_ReadUid()` 选卡成功之后调用。
+  HALT 卡不回数据，所以**只发不等应答**（若走收发模式会白等 25ms 超时），
+  启动发送后延时 1ms 收尾（4 字节 @106kbps 约 0.4ms），省下 24ms 给主循环。
+- `Application/BSP/RC522/rc522.h` — `RC522_ReadUid` 注释补充四步流程与原因。
+- 未动 `.ioc`、未动接线、无需重新 Generate Code。
+
+### 原理
+
+HALT 让卡退回 HALT 态，下一次用的 `RC522_PICC_REQALL = 0x52` 正是 WUPA（唤醒）命令，
+所以能一直读到。这也是为什么选 0x52 而不是 0x26：0x26(REQA) 唤不醒 HALT 态的卡。
+
+### 验证
+
+- `rc522.c`、`main.c` 跑 `-fsyntax-only -Wall -Wextra` 零错误零警告。
+- 未生成 bin、未烧录；等用户实机复验。
+
+### 遗留
+
+- 若换成 0x52 后仍偶发 card removed，下一步给"掉卡判定"加去抖（连续 2 次寻不到才算拿走）。

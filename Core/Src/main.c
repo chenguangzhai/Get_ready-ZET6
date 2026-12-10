@@ -30,6 +30,11 @@
 #include "uart_app.h"
 #include "Key.h"       /* 七态按键状态机：由 TIM2 的 1ms 中断驱动 */
 #include "Adc_Knob.h"  /* 双路旋钮采样：PA0 / PC3 */
+#include "modbus_rtu.h" /* 温湿度传感器：UART4(PC10/PC11) + 9600 */
+#include "lora.h"      /* LoRa 上报：USART1(PA9/PA10) + 9600 */
+#include "buzzer.h"    /* 蜂鸣器：PB9，低电平响 */
+#include "fan.h"       /* 风扇 PWM：PC6 = TIM8_CH1 */
+#include "rc522.h"     /* RFID：软件 SPI，PC0(CS)/PC1(SCK)/PB10(MOSI)/PB11(MISO)/PC2(RST) */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -62,16 +67,40 @@ void SystemClock_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-/* 旋钮测试：每采到一轮新值(20ms)打一行，把两路毫伏值打到日志口。
-   两路并排显示，方便看「转 A 只有 A 变、转 B 只有 B 变」的不串扰判据。
-   验证完旋钮后删掉本函数和主循环里的调用即可。 */
-static void Knob_Test(void)
+/* 第五键（KEY_5 = PA7）验收测试：验完可删本节与 while 里的 Key5_Test() 调用。
+   为什么单独测第五键：前四个键已实机验过，只有 PA7 之前没焊/没接线。
+   设计取舍：短按 → 蜂鸣器响一声 + 风扇转 3 秒；双击 → 风扇停。
+   这样一次按键就能同时验收「第五键 + 蜂鸣器 + 风扇」三样，不用额外测试命令。 */
+static void Key5_Test(void)
 {
-  if(Adc_Knob_Task() != 0U)
+  static uint32_t fan_off_at;
+  static uint8_t  fan_running;
+
+  /* 风扇定时停：非阻塞，用差值法判到点，不耽误其他任务 */
+  if (fan_running != 0U)
   {
-    printf("[KNOB] PA0=%4umV  PC3=%4umV\r\n",
-           (unsigned int)Adc_Knob_MilliVolt(0),
-           (unsigned int)Adc_Knob_MilliVolt(1));
+    if ((uint32_t)(Board_Millis() - fan_off_at) >= 3000U)
+    {
+      Fan_Off();
+      fan_running = 0U;
+      printf("[KEY5] fan off after 3s\r\n");
+    }
+  }
+
+  if (Key_Check(KEY_5, KEY_SINGLE))
+  {
+    printf("[KEY5] SINGLE -> beep once + fan 50%%\r\n");
+    Buzzer_Beep(100U, 0U, 1U);   /* 响 100ms 一次 */
+    Fan_SetDuty(50U);            /* 半速 */
+    fan_off_at  = Board_Millis();
+    fan_running = 1U;
+  }
+
+  if (Key_Check(KEY_5, KEY_DOUBLE))
+  {
+    printf("[KEY5] DOUBLE -> fan stop\r\n");
+    Fan_Off();
+    fan_running = 0U;
   }
 }
 
@@ -112,6 +141,7 @@ int main(void)
   MX_USART2_UART_Init();
   MX_TIM2_Init();
   MX_ADC1_Init();
+  MX_TIM8_Init();
   /* USER CODE BEGIN 2 */
   Uart_Init();
   printf("Hello, ZET6!\r\n");
@@ -123,7 +153,43 @@ int main(void)
 
   /* 双路旋钮：必须在 MX_ADC1_Init() 之后调，做一次 ADC 上电校准。 */
   Adc_Knob_Init();
-  printf("[KNOB] test ready, PA0 / PC3\r\n");
+
+  /* 蜂鸣器 PB9 + 风扇 PWM(PC6/TIM8)：引脚/时基已由 CubeMX 生成代码配好
+     （MX_GPIO_Init / MX_TIM8_Init 在上方初始化序列），这里只启动外设。 */
+  Buzzer_Init();
+  Fan_Init();
+  printf("[APP] buzzer(PB9) + fan(PC6/TIM8) ready\r\n");
+
+  /* RC522 读卡模块：引脚模式由 MX_GPIO_Init() 配（.ioc 已配 PC0/PC1/PC2/PB10/PB11），
+     这里只做芯片复位 + 配 ISO14443A + 读版本号自检。
+     返回值不用：读不到芯片时它已经在日志里说清楚了，主循环照常跑，
+     不会因为模块没插就让整块板子卡住（原例程的 while 死等会）。 */
+  (void)RC522_Init();
+
+  /* 波特率自检：一眼看出 .ioc 有没有重新 Generate Code。
+     LoRa(E22) 和 485 传感器都要求 9600；这里要是 115200，
+     说明 CubeMX 没重新生成，通讯必然不通/乱码。 */
+  printf("[UART] debug(USART2)=%u lora(USART1)=%u modbus(UART4)=%u\r\n",
+         (unsigned)huart2.Init.BaudRate,
+         (unsigned)huart1.Init.BaudRate,
+         (unsigned)huart4.Init.BaudRate);
+
+  /* Modbus 上电自检：暂时屏蔽——当前没接温湿度传感器，自检结果和后续
+     超时日志都是噪音，干扰蜂鸣器/电机/第五键的验收。接回传感器后恢复本节。 */
+#if 0
+  {
+    int mb_ret = Modbus_SelfTest();
+
+    printf("[MB] selftest %s (%d)\r\n", (mb_ret == 0) ? "PASS" : "FAIL", mb_ret);
+  }
+#endif
+
+  /* LoRa 暂时屏蔽（2026-12-09 21:38，用户要求）：lora.h 的 LORA_ENABLE 已置 0，
+     LoRa_Init / LoRa_Task 都是空函数，所以这两处调用留着也不会发帧。
+     "ready" 这句日志关掉——关了还报 ready 会误导。
+     恢复：把 lora.h 的 LORA_ENABLE 改回 1，再取消下面 printf 的注释。 */
+  LoRa_Init();
+  /* printf("[APP] lora(USART1) ready (modbus log muted)\r\n"); */
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -133,7 +199,28 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    Knob_Test();   /* 旋钮测试：两路毫伏值打到日志口，验完删掉 */
+    Adc_Knob_Task();   /* 旋钮：每 20ms 采一轮，LoRa 帧里的 mv 取的就是它 */
+    /* Modbus_Poll();  暂时屏蔽：没接传感器时它每轮超时、err 一直涨，
+       日志和 [STAT] 的 mb 字段都是噪音。接回传感器后去掉本行注释。 */
+    LoRa_Task();       /* LoRa：收 $PING 回 $P,<seq>；每 2s 上报一帧 $D */
+    RC522_Task();      /* RFID：每 300ms 寻一次卡，读到新卡/换卡/拿开才打印 */
+    Buzzer_Task();     /* 蜂鸣器：推进非阻塞蜂鸣状态机 */
+    Key5_Test();       /* 第五键测试：验 PA7 是否接好，按下时响一声+风扇转 3 秒 */
+
+    /* 每 5s 的体检行暂时整块屏蔽（2026-12-09 21:38）：
+       LoRa 关掉后 tx/rx 恒为 0，Modbus 也没接传感器，这行全是 0、纯噪音。
+       恢复：去掉下面的 #if 0 / #endif，并按需补回 mb 字段。 */
+#if 0
+    {
+      static uint32_t t_stat;
+      if (Timer_Expired(&t_stat, 5000U))
+      {
+        printf("[STAT] lora tx=%lu rx=%lu\r\n",
+               (unsigned long)LoRa_TxCount(),
+               (unsigned long)LoRa_RxCount());
+      }
+    }
+#endif
   }
   /* USER CODE END 3 */
 }
