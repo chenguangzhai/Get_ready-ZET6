@@ -10,7 +10,7 @@ STM32F103ZET6 采集节点固件（HAL 库 + CubeMX），面向物联网赛题�
 ## 模块清单
 
 工程分三层：`Core/` 是 CubeMX 生成的底层初始化，`Application/BSP/` 是板级驱动，
-`Application/Middle/` 是协议/中间层，业务逻辑写在 `Core/Src/main.c` 的 USER CODE 区。
+`Application/Middle/` 是协议/中间层，业务逻辑放 `Application/App/`（以及 `Core/Src/main.c` 的 USER CODE 区）。
 
 ### 板级驱动 BSP
 
@@ -31,6 +31,12 @@ STM32F103ZET6 采集节点固件（HAL 库 + CubeMX），面向物联网赛题�
 | Key | `Application/Middle/Key` | PA1/PA4/PA5/PA6/PA7 | ✅ | 七态按键状态机（单击/双击/长按），由 TIM2 的 1ms 中断驱动 |
 | Modbus | `Application/Middle/Modbus` | UART4，9600 8N1 | ⚠️ | Modbus RTU 读温湿度（CRC16），代码可用；**当前日志被屏蔽**（传感器未接） |
 | LoRa | `Application/Middle/LoRa` | USART1，9600 8N1 | ⚠️ | E22 透传，ASCII 帧 `$D,<seq>,<t>,<h>,<mv>`；**当前已屏蔽**（`lora.h` 的 `LORA_ENABLE = 0`） |
+
+### 业务层 App
+
+| 模块 | 位置 | 接口 / 引脚 | 状态 | 说明 |
+|---|---|---|---|---|
+| Cli | `Application/App/Cli` | 复用日志口 USART2（115200） | 🧪 | 串口命令台：`help / stat / fp / rfid / knob / fan / beep / led`；非阻塞收行、表驱动分发，一行 64 字节上限 |
 
 ### 生成层 Core（CubeMX）
 
@@ -65,12 +71,13 @@ STM32F103ZET6 采集节点固件（HAL 库 + CubeMX），面向物联网赛题�
 
 ## 当前进度
 
-**已实机验证**：日志串口、5 个按键、双旋钮、蜂鸣器、风扇 PWM、LoRa 板↔PC 端到端、RC522 读 UID。
+**已实机验证**：日志串口、5 个按键、双旋钮、蜂鸣器、风扇 PWM、LoRa 板↔PC 端到端（现屏蔽）、
+RC522 读 UID、内部 Flash 存参（双页 A/B）、LED1 心跳（500ms）。
 
 **未完成**：
+- 串口命令台（**代码已完成，待实机验收**）
 - 1.8 寸 TFT LCD（等驱动芯片型号与引脚定义）
 - 光照传感器（等一体式温湿度光照变送器）
-- 内部 Flash 保存参数（**代码已完成，待实机验收**）
 - LED 指示与按键业务逻辑
 - RFID 业务层（卡号白名单 / 借还书）
 - 4G（EC20）上报（模块未到货）

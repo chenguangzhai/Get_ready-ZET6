@@ -1,0 +1,389 @@
+#include "cli.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+#include "uart_app.h"        /* 收行 + printf 落地到日志口 */
+#include "board.h"           /* LED / 计时 */
+#include "flash_param.h"     /* 掉电参数 */
+#include "rc522.h"           /* 读卡 */
+#include "adc_knob.h"        /* 双旋钮 */
+#include "fan.h"             /* 风扇 PWM */
+#include "buzzer.h"          /* 蜂鸣器 */
+#include "lora.h"            /* 收发计数 */
+
+#define CLI_ECHO        0U    /* 1 = 把收到的字符原样回显（手打命令时看得见输入） */
+#define CLI_ARG_MAX     6U
+#define CLI_READ_CHUNK  32U   /* 每次最多吃这么多字节，别让命令把主循环饿住 */
+
+typedef struct
+{
+  const char *name;                    /* 命令字，小写 */
+  void (*handler)(int argc, char **argv);
+  const char *help;                    /* help 里显示的一行说明 */
+} cli_cmd_t;
+
+/* 命令处理函数（先声明，下面的表要用） */
+static void Cmd_Help(int argc, char **argv);
+static void Cmd_Stat(int argc, char **argv);
+static void Cmd_Fp(int argc, char **argv);
+static void Cmd_Rfid(int argc, char **argv);
+static void Cmd_Knob(int argc, char **argv);
+static void Cmd_Fan(int argc, char **argv);
+static void Cmd_Beep(int argc, char **argv);
+static void Cmd_Led(int argc, char **argv);
+
+/* 加一条命令 = 在表里加一行，分发逻辑不用改 */
+static const cli_cmd_t s_cmds[] =
+{
+  {"help", Cmd_Help, "列出全部命令"},
+  {"stat", Cmd_Stat, "打印参数/计数/电压等状态"},
+  {"fp",   Cmd_Fp,   "fp 读参数；fp set <id> 改设备号并保存"},
+  {"rfid", Cmd_Rfid, "立即寻一次卡，打印 UID"},
+  {"knob", Cmd_Knob, "打印两路旋钮 ADC 原始值与电压"},
+  {"fan",  Cmd_Fan,  "fan [0-100] 设占空比；不带参数则查询"},
+  {"beep", Cmd_Beep, "响两声"},
+  {"led",  Cmd_Led,  "led <1-3> 翻转对应 LED"},
+};
+
+#define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
+
+static char     s_line[CLI_LINE_MAX];
+static uint16_t s_len;
+static uint8_t  s_overflow;   /* 本行超长：丢弃到换行为止 */
+
+/**
+  * 函    数：忽略大小写的命令字比较
+  * 参    数：a 输入的命令字；b 表里的命令字
+  * 返 回 值：1 = 相同；0 = 不同
+  */
+static uint8_t cli_ieq(const char *a, const char *b)
+{
+  while ((*a != '\0') && (*b != '\0'))
+  {
+    if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+    {
+      return 0U;
+    }
+    a++;
+    b++;
+  }
+  return (uint8_t)((*a == '\0') && (*b == '\0')) ? 1U : 0U;
+}
+
+/**
+  * 函    数：把字符串转成 0~上限 的整数，非数字返回 -1
+  * 参    数：s 字符串；max 允许的最大值
+  * 返 回 值：>=0 解析结果；-1 非法
+  */
+static int32_t cli_to_int(const char *s, int32_t max)
+{
+  char *end = NULL;
+  long v;
+
+  if ((s == NULL) || (*s == '\0'))
+  {
+    return -1;
+  }
+  v = strtol(s, &end, 10);
+  if ((end == NULL) || (*end != '\0') || (v < 0L) || (v > (long)max))
+  {
+    return -1;
+  }
+  return (int32_t)v;
+}
+
+static void Cmd_Help(int argc, char **argv)
+{
+  uint32_t i;
+
+  (void)argc;
+  (void)argv;
+
+  printf("[CLI] commands:\r\n");
+  for (i = 0U; i < CLI_CMD_COUNT; i++)
+  {
+    printf("  %-6s %s\r\n", s_cmds[i].name, s_cmds[i].help);
+  }
+}
+
+static void Cmd_Stat(int argc, char **argv)
+{
+  const fp_params_t *p = FlashParam_Get();
+  uint32_t i;
+
+  (void)argc;
+  (void)argv;
+
+  printf("[CLI] uptime=%lus  fan=%u%%  rfid v=0x%02X\r\n",
+         (unsigned long)(Board_Millis() / 1000U),
+         (unsigned)Fan_GetDuty(),
+         (unsigned)RC522_ReadVersion());
+  printf("[CLI] lora tx=%lu rx=%lu\r\n",
+         (unsigned long)LoRa_TxCount(),
+         (unsigned long)LoRa_RxCount());
+  printf("[CLI] fp id=%u period=%ums station=%s\r\n",
+         (unsigned)p->device_id, (unsigned)p->report_ms, p->station);
+  for (i = 0U; i < ADC_KNOB_NUM; i++)
+  {
+    printf("[CLI] knob%lu raw=%u mv=%umV\r\n",
+           (unsigned long)i,
+           (unsigned)Adc_Knob_Raw((uint8_t)i),
+           (unsigned)Adc_Knob_MilliVolt((uint8_t)i));
+  }
+}
+
+static void Cmd_Fp(int argc, char **argv)
+{
+  fp_params_t t;
+  int32_t id;
+  uint8_t ok;
+
+  if (argc == 1)
+  {
+    FlashParam_Print();            /* 与上电那行同一格式，方便对照 */
+    return;
+  }
+
+  if ((argc == 3) && (cli_ieq(argv[1], "set") == 1U))
+  {
+    id = cli_to_int(argv[2], 65535);
+    if ((id < 1) || (id > 65535))
+    {
+      printf("[CLI] usage: fp set <1-65535>\r\n");
+      return;
+    }
+
+    t = *FlashParam_Get();          /* 拷一份再改，不就地动内部缓存 */
+    t.device_id = (uint16_t)id;
+    ok = FlashParam_Set(&t);        /* 内部回读逐字节比对，约 20~40ms */
+    printf("[CLI] fp set id=%ld %s\r\n", (long)id, (ok != 0U) ? "ok" : "FAIL");
+    return;
+  }
+
+  printf("[CLI] usage: fp  |  fp set <1-65535>\r\n");
+}
+
+static void Cmd_Rfid(int argc, char **argv)
+{
+  uint8_t uid[4] = {0};
+  uint16_t type = 0U;
+
+  (void)argc;
+  (void)argv;
+
+  if (RC522_ReadUid(uid, &type) == 0U)
+  {
+    printf("[CLI] rfid no card (v=0x%02X)\r\n", (unsigned)RC522_ReadVersion());
+    return;
+  }
+  printf("[CLI] rfid UID=%02X %02X %02X %02X type=%04X\r\n",
+         (unsigned)uid[0], (unsigned)uid[1],
+         (unsigned)uid[2], (unsigned)uid[3], (unsigned)type);
+}
+
+static void Cmd_Knob(int argc, char **argv)
+{
+  uint32_t i;
+
+  (void)argc;
+  (void)argv;
+
+  for (i = 0U; i < ADC_KNOB_NUM; i++)
+  {
+    printf("[CLI] knob%lu raw=%u mv=%umV\r\n",
+           (unsigned long)i,
+           (unsigned)Adc_Knob_Raw((uint8_t)i),
+           (unsigned)Adc_Knob_MilliVolt((uint8_t)i));
+  }
+}
+
+static void Cmd_Fan(int argc, char **argv)
+{
+  int32_t duty;
+
+  if (argc == 1)
+  {
+    printf("[CLI] fan=%u%%\r\n", (unsigned)Fan_GetDuty());
+    return;
+  }
+
+  duty = cli_to_int(argv[1], 100);
+  if (duty < 0)
+  {
+    printf("[CLI] usage: fan <0-100>\r\n");
+    return;
+  }
+  Fan_SetDuty((uint8_t)duty);
+  printf("[CLI] fan=%u%%\r\n", (unsigned)Fan_GetDuty());
+}
+
+static void Cmd_Beep(int argc, char **argv)
+{
+  (void)argc;
+  (void)argv;
+
+  Buzzer_Beep(80U, 60U, 2U);        /* 非阻塞：节拍由 Buzzer_Task 推进 */
+  printf("[CLI] beep\r\n");
+}
+
+static void Cmd_Led(int argc, char **argv)
+{
+  int32_t n;
+
+  if (argc != 2)
+  {
+    printf("[CLI] usage: led <1-3>\r\n");
+    return;
+  }
+
+  n = cli_to_int(argv[1], 3);
+  if ((n < 1) || (n > 3))
+  {
+    printf("[CLI] usage: led <1-3>\r\n");
+    return;
+  }
+  Board_GPIO_Toggle((Board_OUTPUT_ch_t)(n - 1));
+  printf("[CLI] led%ld toggled\r\n", (long)n);
+}
+
+/**
+  * 函    数：把一行按空格切成参数并分发到命令表
+  * 参    数：line 已去掉行尾的完整命令行，会被就地改成多个 '\0' 结尾的片段
+  * 返 回 值：无
+  */
+static void Cli_Exec(char *line)
+{
+  char *argv[CLI_ARG_MAX];
+  char *p = line;
+  uint32_t argc = 0U;
+  uint32_t i;
+
+  while (*p != '\0')
+  {
+    while ((*p == ' ') || (*p == '\t'))
+    {
+      p++;
+    }
+    if (*p == '\0')
+    {
+      break;
+    }
+    if (argc >= CLI_ARG_MAX)
+    {
+      break;                        /* 参数太多：多的丢掉，不报错 */
+    }
+    argv[argc] = p;
+    argc++;
+    while ((*p != '\0') && (*p != ' ') && (*p != '\t'))
+    {
+      p++;
+    }
+    if (*p != '\0')
+    {
+      *p = '\0';
+      p++;
+    }
+  }
+
+  if (argc == 0U)
+  {
+    return;
+  }
+
+  for (i = 0U; i < CLI_CMD_COUNT; i++)
+  {
+    if (cli_ieq(argv[0], s_cmds[i].name) == 1U)
+    {
+      s_cmds[i].handler((int)argc, argv);
+      return;
+    }
+  }
+  printf("[CLI] unknown '%s', try 'help'\r\n", argv[0]);
+}
+
+/**
+  * 函    数：初始化命令台（清行缓冲并打欢迎行）
+  * 参    数：无
+  * 返 回 值：无
+  */
+void Cli_Init(void)
+{
+  s_len = 0U;
+  s_overflow = 0U;
+  printf("[CLI] ready, %u cmds, type 'help'\r\n",
+         (unsigned)CLI_CMD_COUNT);
+}
+
+/**
+  * 函    数：从日志口收字节、拼行、执行（主循环每轮调一次，非阻塞）
+  * 参    数：无
+  * 返 回 值：无
+  * 注    意：一次最多吃 CLI_READ_CHUNK 字节，收不满一行就立刻返回，
+  *           不会像 while 等回车那样把 LED 心跳卡住。
+  */
+void Cli_Task(void)
+{
+  uint8_t buf[CLI_READ_CHUNK];
+  uint16_t n;
+  uint16_t i;
+  uint8_t c;
+
+  n = Uart_Available(UART_Debug);
+  if (n == 0U)
+  {
+    return;
+  }
+  if (n > (uint16_t)sizeof(buf))
+  {
+    n = (uint16_t)sizeof(buf);
+  }
+  n = Uart_Read(UART_Debug, buf, n);
+
+  for (i = 0U; i < n; i++)
+  {
+    c = buf[i];
+
+#if (CLI_ECHO != 0)
+    Uart_Write(UART_Debug, &c, 1U);
+#endif
+
+    if (c == '\r')
+    {
+      continue;                     /* CRLF 只认 '\n'，多余的 '\r' 直接丢 */
+    }
+    if (c == '\n')
+    {
+      if (s_overflow != 0U)
+      {
+        s_overflow = 0U;
+        s_len = 0U;
+        printf("[CLI] line too long (max %u)\r\n", (unsigned)(CLI_LINE_MAX - 1U));
+      }
+      else if (s_len > 0U)
+      {
+        s_line[s_len] = '\0';
+        Cli_Exec(s_line);
+        s_len = 0U;
+      }
+      continue;
+    }
+    if ((c == 0x08U) || (c == 0x7FU))   /* 退格 */
+    {
+      if (s_len > 0U)
+      {
+        s_len--;
+      }
+      continue;
+    }
+    if (s_len >= (uint16_t)(CLI_LINE_MAX - 1U))
+    {
+      s_overflow = 1U;              /* 超长：本行作废，等换行再回提示 */
+      continue;
+    }
+    s_line[s_len] = (char)c;
+    s_len++;
+  }
+}

@@ -36,6 +36,7 @@
 #include "fan.h"       /* 风扇 PWM：PC6 = TIM8_CH1 */
 #include "rc522.h"     /* RFID：软件 SPI，PC0(CS)/PC1(SCK)/PB10(MOSI)/PB11(MISO)/PC2(RST) */
 #include "flash_param.h" /* 掉电保存参数：片内 Flash 最后两页，A/B 交替 */
+#include "cli.h"        /* 串口命令台：从日志口收行并分发到各模块 */
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -257,6 +258,10 @@ int main(void)
      恢复：把 lora.h 的 LORA_ENABLE 改回 1，再取消下面 printf 的注释。 */
   LoRa_Init();
   /* printf("[APP] lora(USART1) ready (modbus log muted)\r\n"); */
+
+  /* 串口命令台：从日志口(USART2)收 "命令 参数" 形式的行。
+     必须在 Uart_Init 与 FlashParam_Init 之后，它初始化时要读参数。 */
+  Cli_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -266,6 +271,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    Cli_Task();        /* 命令台：只处理已收到的字节，收不满一行立即返回 */
     Led_Heartbeat_Task(); /* LED1 每 500ms 翻转：板子活着的肉眼信号，卡死则停 */
     Adc_Knob_Task();   /* 旋钮：每 20ms 采一轮，LoRa 帧里的 mv 取的就是它 */
     /* Modbus_Poll();  暂时屏蔽：没接传感器时它每轮超时、err 一直涨，
