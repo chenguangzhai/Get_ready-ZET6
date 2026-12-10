@@ -37,7 +37,7 @@ static UART_HandleTypeDef *const s_huart[UART_CH_NUM] =
    先确认这里是不是 1，再去查 DMA 和 NVIC —— 顺序反了会白花半小时。 */
 static const uint8_t s_rx_en[UART_CH_NUM] =
 {
-	[UART_Debug] = 0,
+	[UART_Debug] = 1,      /* 1 = 日志口也收：串口命令台(Cli)靠它收行 */
 	[UART_Network] = 1,
 	[UART_Modbus] = 1,
 };
@@ -142,7 +142,8 @@ static int8_t Uart_RecvRestart(UartPort_t *p)
   * 参    数：无
   * 返 回 值：UART_OK 成功，其它见头文件里的错误码
   * 注    意：重复调用是安全的，已注册的通道直接跳过、不会清掉未读数据。
-  *           哪些通道需要接收由 s_rx_en[] 决定，日志口只发不收。
+  *           哪些通道需要接收由 s_rx_en[] 决定；日志口从 2026-12-10 起也收
+  *           （USART2_RX 走 DMA1_Channel6），供串口命令台读命令。
   */
 int8_t Uart_Init(void)
 {
