@@ -124,6 +124,16 @@ uint8_t RC522_ReadVersion(void);
 uint8_t RC522_ReadUid(uint8_t uid[4], uint16_t *tag_type);
 
 /**
+  * 函    数：查询最近一次读到的卡（不访问芯片）
+  * 参    数：uid 输出 4 字节卡号，可传 NULL；tag_type 输出类型，可传 NULL
+  * 返 回 值：1 = 卡仍在场；0 = 当前没有卡
+  * 注    意：给 CLI 的 `rfid` 命令用。以前 CLI 直接调 RC522_ReadUid，
+  *           会和 RC522_Task 抢同一颗芯片（读走就 HALT，Task 下一轮误判
+  *           "卡被拿走"），所以改成只读这份由 Task 维护的缓存。
+  */
+uint8_t RC522_GetLastCard(uint8_t uid[4], uint16_t *tag_type);
+
+/**
   * 函    数：主循环轮询任务
   * 参    数：无
   * 返 回 值：无

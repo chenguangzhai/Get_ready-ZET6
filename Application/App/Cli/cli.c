@@ -41,7 +41,7 @@ static const cli_cmd_t s_cmds[] =
   {"help", Cmd_Help, "列出全部命令"},
   {"stat", Cmd_Stat, "打印参数/计数/电压等状态"},
   {"fp",   Cmd_Fp,   "fp 读参数；fp set <id> 改设备号并保存"},
-  {"rfid", Cmd_Rfid, "立即寻一次卡，打印 UID"},
+  {"rfid", Cmd_Rfid, "打印当前卡 UID（读轮询缓存，不干扰寻卡）"},
   {"knob", Cmd_Knob, "打印两路旋钮 ADC 原始值与电压"},
   {"fan",  Cmd_Fan,  "fan [0-100] 设占空比；不带参数则查询"},
   {"beep", Cmd_Beep, "响两声"},
@@ -174,12 +174,14 @@ static void Cmd_Rfid(int argc, char **argv)
   (void)argc;
   (void)argv;
 
-  if (RC522_ReadUid(uid, &type) == 0U)
+  /* 只读 RC522_Task 维护的缓存，不碰芯片 —— 否则会和 300ms 轮询抢卡：
+     读走就 HALT，Task 下一轮寻不到卡，会误报 "card removed"。 */
+  if (RC522_GetLastCard(uid, &type) == 0U)
   {
     printf("[CLI] rfid no card (v=0x%02X)\r\n", (unsigned)RC522_ReadVersion());
     return;
   }
-  printf("[CLI] rfid UID=%02X %02X %02X %02X type=%04X\r\n",
+  printf("[CLI] rfid UID=%02X %02X %02X %02X type=%04X (cached)\r\n",
          (unsigned)uid[0], (unsigned)uid[1],
          (unsigned)uid[2], (unsigned)uid[3], (unsigned)type);
 }

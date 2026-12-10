@@ -554,11 +554,38 @@ uint8_t RC522_ReadUid(uint8_t uid[4], uint16_t *tag_type)
   return 1U;
 }
 
+/* ---------------- 最近一次读到的卡（外面只读，不碰芯片） ----------------
+   放文件级是为了让 CLI 能查询：`rfid` 命令以前直接操作芯片，会和 RC522_Task
+   抢同一颗卡片（读走就 HALT，Task 下一轮误判"卡被拿走"），现在改成只读这里。 */
+static uint8_t  s_has_card;
+static uint8_t  s_last_uid[4];
+static uint16_t s_last_type;
+
+/**
+  * 函    数：查询最近一次读到的卡（不访问芯片，不改变卡片状态）
+  * 参    数：uid 输出 4 字节卡号，可传 0；tag_type 输出类型，可传 0
+  * 返 回 值：1 = 卡仍在场；0 = 当前没有卡
+  */
+uint8_t RC522_GetLastCard(uint8_t uid[4], uint16_t *tag_type)
+{
+  if (s_has_card == 0U)
+  {
+    return 0U;
+  }
+  if (uid != 0)
+  {
+    memcpy(uid, s_last_uid, 4U);
+  }
+  if (tag_type != 0)
+  {
+    *tag_type = s_last_type;
+  }
+  return 1U;
+}
+
 void RC522_Task(void)
 {
   static uint32_t t_poll;
-  static uint8_t  has_card;
-  static uint8_t  last_uid[4];
 
   uint8_t  uid[4] = {0U, 0U, 0U, 0U};
   uint16_t type = 0U;
@@ -570,20 +597,21 @@ void RC522_Task(void)
 
   if (RC522_ReadUid(uid, &type))
   {
-    uint8_t changed = (uint8_t)((has_card == 0U) || (memcmp(uid, last_uid, 4U) != 0));
+    uint8_t changed = (uint8_t)((s_has_card == 0U) || (memcmp(uid, s_last_uid, 4U) != 0));
 
     if (changed != 0U)
     {
       RC522_LOG("[RFID] UID=%02X %02X %02X %02X type=%04X\r\n",
                 uid[0], uid[1], uid[2], uid[3], (unsigned)type);
-      memcpy(last_uid, uid, 4U);
-      has_card = 1U;
+      memcpy(s_last_uid, uid, 4U);
+      s_last_type = type;
+      s_has_card = 1U;
     }
   }
-  else if (has_card != 0U)
+  else if (s_has_card != 0U)
   {
     /* 只在"卡被拿走"这一次打印，避免没卡时每 300ms 刷一行噪音 */
     RC522_LOG("[RFID] card removed\r\n");
-    has_card = 0U;
+    s_has_card = 0U;
   }
 }
