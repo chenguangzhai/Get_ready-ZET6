@@ -27,7 +27,13 @@ static BoardPort_OUTPUT_t s_outport[Board_OUTPUT_CH_NUM] ={
   {LED1_GPIO_Port, LED1_Pin, 0},  // LED1
   {LED2_GPIO_Port, LED2_Pin, 0},  // LED2
   {LED3_GPIO_Port, LED3_Pin, 0},  // LED3
-  {BUZZ_GPIO_Port, BUZZ_Pin, 0}   // BUZZ
+  {BUZZ_GPIO_Port, BUZZ_Pin, 0},  // BUZZ
+  /* 赛板 PA8：两级 MOS（AO3400+AO3401）串在 WIFI-3.3V 上，第三列 1 = 高电平才通电。
+     2026-12-11 只登记不调用：默认电平由 .ioc 的 PinState=RESET 决定（=断电）。
+     将来要用（练手板上不接模块也无害）：
+        Board_GPIO_WritePin(WIFI_PWR, true);   // 给 WiFi 模块上电
+     ⚠ 不调用它，赛板上的 ESP8266 就一直没电 —— 这是最容易漏的一步。 */
+  {WIFI_PWR_GPIO_Port, WIFI_PWR_Pin, 1}   // WIFI_PWR
 };
 
 typedef struct

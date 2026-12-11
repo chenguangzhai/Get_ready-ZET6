@@ -79,10 +79,12 @@ void Error_Handler(void);
 #define KEY_3_GPIO_Port GPIOA
 #define KEY_4_Pin GPIO_PIN_7
 #define KEY_4_GPIO_Port GPIOA
-#define RC522_MOSI_Pin GPIO_PIN_10
-#define RC522_MOSI_GPIO_Port GPIOB
-#define RC522_MISO_Pin GPIO_PIN_11
-#define RC522_MISO_GPIO_Port GPIOB
+#define RC522_MOSI_Pin GPIO_PIN_4
+#define RC522_MOSI_GPIO_Port GPIOC
+#define RC522_MISO_Pin GPIO_PIN_5
+#define RC522_MISO_GPIO_Port GPIOC
+#define WIFI_PWR_Pin GPIO_PIN_8
+#define WIFI_PWR_GPIO_Port GPIOA
 #define BUZZ_Pin GPIO_PIN_9
 #define BUZZ_GPIO_Port GPIOB
 

@@ -13,6 +13,7 @@
 #include "fan.h"             /* 风扇 PWM */
 #include "buzzer.h"          /* 蜂鸣器 */
 #include "lora.h"            /* 收发计数 */
+#include "ml307.h"           /* ML307C(4G)：at 透传与状态查询 */
 
 #define CLI_ECHO        0U    /* 1 = 把收到的字符原样回显（手打命令时看得见输入） */
 #define CLI_ARG_MAX     6U
@@ -34,6 +35,8 @@ static void Cmd_Knob(int argc, char **argv);
 static void Cmd_Fan(int argc, char **argv);
 static void Cmd_Beep(int argc, char **argv);
 static void Cmd_Led(int argc, char **argv);
+static void Cmd_At(int argc, char **argv);
+static void Cmd_Ml307(int argc, char **argv);
 
 /* 加一条命令 = 在表里加一行，分发逻辑不用改 */
 static const cli_cmd_t s_cmds[] =
@@ -46,6 +49,8 @@ static const cli_cmd_t s_cmds[] =
   {"fan",  Cmd_Fan,  "fan [0-100] 设占空比；不带参数则查询"},
   {"beep", Cmd_Beep, "响两声"},
   {"led",  Cmd_Led,  "led <1-3> 翻转对应 LED"},
+  {"at",   Cmd_At,   "at <指令> 原样发给 4G 模块，如 at AT+CEREG?"},
+  {"ml307", Cmd_Ml307, "查询 4G 状态；ml307 pub 立即发一条演示帧"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -388,4 +393,75 @@ void Cli_Task(void)
     s_line[s_len] = (char)c;
     s_len++;
   }
+}
+
+/* ==========================================================================
+ * WiFi（ESP8266）：at 透传 / 状态查询
+ * ========================================================================== */
+
+/**
+  * 说    明：把命令行剩下的部分原样发给 4G 模块。
+  *           `at AT+CEREG?` → 模块收到 "AT+CEREG?\r\n"
+  *           参数里的空格会被保留（用空格把 argv 重新拼起来），
+  *           所以 `at AT+MQTTCFG="clean",1,1` 这种带等号/引号的也能直接用
+  *           （引号里不能有空格，CLI 按空格切词）。
+  * 注    意：状态机正在等某步响应时透传指令，可能被当成那步的响应；
+  *           调试最好等 ml307 显示 READY 再用，或者直接用 USB-TTL 单独调模块。
+  */
+static void Cmd_At(int argc, char **argv)
+{
+  char     buf[CLI_LINE_MAX];
+  uint16_t n = 0U;
+  int      i;
+
+  if (argc < 2)
+  {
+    printf("[CLI] 用法：at <指令>，例：at AT / at AT+CEREG? / at AT+CSQ\r\n");
+    return;
+  }
+
+  buf[0] = '\0';
+  for (i = 1; i < argc; i++)
+  {
+    int w = snprintf(buf + n, sizeof(buf) - n, "%s%s",
+                     (i > 1) ? " " : "", argv[i]);
+    if (w <= 0)
+    {
+      break;
+    }
+    n = (uint16_t)(n + (uint16_t)w);
+    if (n >= (uint16_t)sizeof(buf))
+    {
+      n = (uint16_t)(sizeof(buf) - 1U);
+      break;
+    }
+  }
+
+  if (Ml307_SendLine(buf) == 0U)
+  {
+    printf("[CLI] at 发送失败：串口忙或参数为空\r\n");
+    return;
+  }
+  printf("[CLI] at: %s\r\n", buf);
+}
+
+/**
+  * 说    明：查 4G 状态；带 pub 参数时立刻补发一条演示 JSON（验收网页出数用）。
+  */
+static void Cmd_Ml307(int argc, char **argv)
+{
+  if ((argc >= 2) && (strcmp(argv[1], "pub") == 0))
+  {
+    if (Ml307_PublishDemo())
+    {
+      printf("[CLI] ml307: 已排上一条演示上报\r\n");
+    }
+    else
+    {
+      printf("[CLI] ml307: 现在发不了（没 READY 或上一包还没发完），先看 ml307 状态\r\n");
+    }
+    return;
+  }
+
+  Ml307_PrintStat();
 }

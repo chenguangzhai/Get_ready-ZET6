@@ -5,6 +5,8 @@
   *   USART1 (PA9=TX / PA10=RX) 9600 8N1 ←→ E22 的 RXD / TXD
   *   E22 的 M0、M1 都接 GND（模式 0 = 透传），AUX 悬空
   *   E22 的 VCC 给 3.3V（22dBm 型号建议 ≥3.3V，且串口电平就是 3.3V）
+  *   ⚠ 2026-12-11 起 USART1 先借给 ML307C（4G）验收，本模块线要拔掉；
+  *     验收后 LoRa 改挂 UART5(PC12/PD2)，见 LORA_ENABLE 处注释。
   *
   *   为什么挑 USART1：赛板原理图上 USART1 就是给 WiFi / ZigBee / LoRa 这类
   *   无线模块留的口，USART2(PA2/PA3) 是 CH340G 日志口，UART4 给了 485 传感器。
@@ -43,8 +45,10 @@
 /* 1 = 启用；0 = 整个 LoRa 层编成空函数，整段编掉
    2026-12-09 21:38 曾置 0（专注 LCD、让日志干净）；
    2026-12-10 17:55 改回 1：要验帧协议 v1 的实际收发。
-   要再静音：只把下面这个 1 改回 0，main.c 不用动。 */
-#define LORA_ENABLE        1
+   2026-12-11 20:35 又置 0：USART1(PA9/PA10) 让给 ML307C 4G 模块做验收，
+   LoRa 模块线先拔掉（别和 4G 抢同一个串口）。4G 验收通过后把 LoRa 挪到
+   UART5(PC12/PD2)，再把这里改回 1、同时改 LORA_UART_CH，main.c 不用动。 */
+#define LORA_ENABLE        0
 
 /* 挂哪个串口。UART_Network = USART1(PA9/PA10) */
 #define LORA_UART_CH       UART_Network

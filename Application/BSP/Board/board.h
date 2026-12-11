@@ -25,6 +25,7 @@ typedef enum
 	LED2 = 1,
   LED3 = 2,
   BUZZ = 3,
+  WIFI_PWR = 4,        /* 赛板 PA8：两级 MOS 开关给 WIFI-3.3V 上电，高电平 = 通电 */
 	Board_OUTPUT_CH_NUM			/* 输出通道总数，必须放最后 */
 } Board_OUTPUT_ch_t;
 

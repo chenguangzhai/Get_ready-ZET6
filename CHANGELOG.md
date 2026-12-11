@@ -4,6 +4,89 @@
 
 ---
 
+## 2026-12-11 20:29 — 4G 接入落地（ML307C）：删 WiFi 骨架、LoRa 让出 USART1
+
+### 为什么
+
+用户 20:20 拍板：4G 代码风格照 `wifi.c` 来、串口沿用 USART1 的 DMA、测试口径先用网页那套
+（`111.230.92.227:1883` / `team_1_1` / `4G_team_1_1`）、先发固定演示值验收、裸模块直接上电。
+WiFi 骨架（ESP8266）就此移除，避免和 4G 抢同一个串口与编译资源；LoRa 暂时让出 USART1。
+
+### 改动
+
+- `Application/Middle/ML307/{ml307.c,ml307.h}`（新增）— 静态上下文 + 非阻塞 AT 状态机
+  （IDLE→PROBE→SIM→CFUN→CEREG→PDP→MQTT_CFG→MQTT_CONN→MQTT_SUB→READY→FAIL），
+  按行解析 OK/ERROR/URC；发布按 ML307 两步式：`AT+MQTTPUB` → 等单独 `>` → 发裸 JSON → 等 OK。
+  串口收发走 `uart_app` 的 `UART_Network`（USART1 的 DMA1_Ch5 环形缓冲），不新增 .ioc 外设。
+- `Application/Middle/WiFi/{wifi.c,wifi.h}`（删除）— 由 ML307 驱动取代。
+- `Core/Src/main.c` — include 由 wifi→ml307；`Wifi_Init/Task`→`Ml307_Init/Task`；
+  LoRa 屏蔽原因注释改为「4G 让串口」；波特率自检文案 `lora(USART1)`→`ml307(USART1)`。
+- `Core/Src/usart.c` + `ZET6_Project.ioc` — USART1 波特率 9600→115200。
+- `Application/App/Cli/cli.c` — `wifi` 命令换成 `ml307`（`ml307 pub` 可手动补发一条演示帧）；
+  `at` 透传改接 4G 模块；`Cmd_At` 缓冲 80→`CLI_LINE_MAX`。
+- `Application/App/Cli/cli.h` — `CLI_LINE_MAX` 64→128（长 AT 指令不截断）。
+- `Application/Middle/LoRa/lora.h` — `LORA_ENABLE` 1→0（USART1 让给 4G；硬件上要拔 E22 线），
+  注释写明 4G 验收后挪 UART5 的恢复路径。
+
+### 验证
+
+- EIDE rebuild（`unify_builder -p build/Debug/builder.params --rebuild`）通过，0 error / 0 warning；
+  FLASH 36484 B / RAM 6512 B，生成 `build/Debug/ZET6_Project.hex`。
+- 演示载荷：`{"device_id":1,"temp":26.5,"humi":60.0,"light":520}`，每 2s 发到 `4G_team_1_1`。
+
+### 下一步
+
+上板：先 USB-TTL 手动 AT（CPIN/CEREG/MIPCALL/MQTTCONN），再上板看网页是否出数；
+ML307C 供电 3.8V / IO 电平现场确认；4G 验收后 LoRa 挪 UART5。
+
+## 2026-12-11 17:35 — 接入 WiFi（ESP8266）：UART5 + AT 握手骨架
+
+### 为什么
+
+4G（ML307C）还没下单，先用 ESP8266 把"设备→MQTT→网页"这条链路跑通。
+现有工程五个串口里：USART1=LoRa、USART2=日志(CH340)、UART4=485、
+USART3 的 PB10/PB11 被 RC522 软 SPI 占着 —— **只有 UART5（PC12/PD2）是空的**。
+
+### 引脚冲突结论
+
+| 端口 | 引脚 | 现占用 | 结论 |
+|---|---|---|---|
+| USART1 | PA9/PA10 | LoRa(E22) | 不可用 |
+| USART2 | PA2/PA3 | CH340 日志 | 不可用 |
+| USART3 | PB10/PB11 | RC522 MOSI/MISO | 冲突（可挪 RC522，但偏离赛板） |
+| UART4 | PC10/PC11 | Modbus 485 | 不可用 |
+| **UART5** | **PC12(TX)/PD2(RX)** | 空闲 | ✅ 采用 |
+
+⚠ 物理层提醒：PC12/PD2 在多数 ZET6 板上是 **SDIO_CLK / SDIO_CMD**（接 SD 卡座）。
+不用 SDIO 时当普通串口可用，但**插卡会干扰**——测试前拔卡。
+
+### 改动
+
+- `ZET6_Project.ioc` — 加 `UART5`（115200 8N1）、`PC12=UART5_TX`、`PD2=UART5_RX`、
+  `NVIC.UART5_IRQn` 使能、初始化序列加 `MX_UART5_Init`；`IPNb=11`、`PinsNb=33`。
+- `Application/Middle/WiFi/{wifi.c,wifi.h}`（新增）— UART5 **1 字节中断接收** → 环形缓冲(256)
+  → 攒行 → AT 探活状态机（idle → probe → ready / fail）。
+  **为什么不用 DMA**：UART5_RX 该挂 DMA2 哪条通道没有把握，挂错的现象是"永远收不到"，
+  排查成本高；AT 响应都是几十字节小包，中断足够。参考例程（串口5 驱动 EC20/BC26）也这么写。
+- `Application/App/Cli/cli.c` — 加两条命令：`at <指令>`（原样转发，如 `at AT+GMR`）、
+  `wifi`（查状态与 OK/ERR 计数，fail 时给排查提示）。
+- `Core/Src/main.c` — `Wifi_Init()` 放 USER CODE 2（Cli_Init 之后）、主循环加 `Wifi_Task()`。
+
+### 验证（待实机）
+
+1. `arm-none-eabi-gcc -fsyntax-only -Wall -Wextra` 三个文件通过（`huart5` 用临时桩头文件模拟）。
+2. `.ioc` 结构校验：无重复键、`PinsNb=33/33`、`IPNb=11/11` 连续。
+3. 实机待验：上电应看到 `[WIFI] probe: send AT` → `[WIFI] RX OK` → `[WIFI] ready (UART5 115200)`；
+   CLI 发 `at AT+GMR` 应回版本信息；`wifi` 显示 `state=ready`。
+
+### 下一步
+
+按 `AT+GMR` 返回的固件版本选路线：
+- **ESP-AT 2.x**（支持 `AT+MQTTCONN`/`AT+MQTTPUB`）→ MCU 只发文本指令，最简单；
+- **老 AT 1.x** → 走 `AT+CIPMODE=1` 透传 + 移植参考工程里的 `mqtt_client.c`（Paho MQTTPacket）。
+
+---
+
 ## 2026-12-11 12:25 — 蜂鸣器改走板级输出表（BUZZ），与 LED 统一
 
 ### 问题

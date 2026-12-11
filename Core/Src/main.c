@@ -31,7 +31,8 @@
 #include "Key.h"       /* 七态按键状态机：由 TIM2 的 1ms 中断驱动 */
 #include "Adc_Knob.h"  /* 双路旋钮采样：PA0 / PC3 */
 #include "modbus_rtu.h" /* 温湿度传感器：UART4(PC10/PC11) + 9600 */
-#include "lora.h"      /* LoRa 上报：USART1(PA9/PA10) + 9600 */
+#include "lora.h"      /* LoRa 上报：USART1(PA9/PA10) + 9600；4G 验收期间 LORA_ENABLE=0 且拔线 */
+#include "ml307.h"     /* 4G：USART1(PA9/PA10) + 115200，ML307C AT+MQTT */
 #include "buzzer.h"    /* 蜂鸣器：PB9，低电平响 */
 #include "fan.h"       /* 风扇 PWM：PC6 = TIM8_CH1 */
 #include "rc522.h"     /* RFID：软件 SPI，PC0(CS)/PC1(SCK)/PB10(MOSI)/PB11(MISO)/PC2(RST) */
@@ -204,6 +205,7 @@ int main(void)
   MX_TIM2_Init();
   MX_ADC1_Init();
   MX_TIM8_Init();
+  MX_UART5_Init();
   /* USER CODE BEGIN 2 */
   Uart_Init();
   printf("Hello, ZET6!\r\n");
@@ -235,9 +237,9 @@ int main(void)
   FlashParam_Print();
 
   /* 波特率自检：一眼看出 .ioc 有没有重新 Generate Code。
-     LoRa(E22) 和 485 传感器都要求 9600；这里要是 115200，
-     说明 CubeMX 没重新生成，通讯必然不通/乱码。 */
-  printf("[UART] debug(USART2)=%u lora(USART1)=%u modbus(UART4)=%u\r\n",
+     485 传感器(LoRa 停用期间) 是 9600，4G(ML307C) 是 115200；
+     这里要是还是老值，说明 CubeMX 没重新生成，通讯必然不通/乱码。 */
+  printf("[UART] debug(USART2)=%u ml307(USART1)=%u modbus(UART4)=%u\r\n",
          (unsigned)huart2.Init.BaudRate,
          (unsigned)huart1.Init.BaudRate,
          (unsigned)huart4.Init.BaudRate);
@@ -252,16 +254,26 @@ int main(void)
   }
 #endif
 
-  /* LoRa 暂时屏蔽（2026-12-09 21:38，用户要求）：lora.h 的 LORA_ENABLE 已置 0，
+  /* LoRa 暂时屏蔽（2026-12-11 20:35，给 4G 让串口）：lora.h 的 LORA_ENABLE 已置 0，
      LoRa_Init / LoRa_Task 都是空函数，所以这两处调用留着也不会发帧。
-     "ready" 这句日志关掉——关了还报 ready 会误导。
-     恢复：把 lora.h 的 LORA_ENABLE 改回 1，再取消下面 printf 的注释。 */
+     ⚠ 硬件上要把 E22 模块的线从 PA9/PA10 拔掉，否则会和 ML307C 抢同一个串口。
+     "ready" 这句日志保持注释——关了还报 ready 会误导。
+     恢复：4G 验收通过后把 LoRa 挪到 UART5(PC12/PD2)，按归档方案
+          `记忆/归档/2026-12-11-WiFi-LoRa归位.md` 给 uart_app 加 UART5 通道并支持
+          中断接收（UART4_RX 和 UART5_RX 共用 DMA2_Channel3，不能都用 DMA），
+          再改 lora.h 的 LORA_ENABLE=1 / LORA_UART_CH，最后取消下面 printf 注释。 */
   LoRa_Init();
   /* printf("[APP] lora(USART1) ready (modbus log muted)\r\n"); */
 
   /* 串口命令台：从日志口(USART2)收 "命令 参数" 形式的行。
      必须在 Uart_Init 与 FlashParam_Init 之后，它初始化时要读参数。 */
   Cli_Init();
+
+  /* 4G（ML307C）挂在 USART1（PA9=TX / PA10=RX），115200。
+     必须在 MX_USART1_UART_Init() 与 Uart_Init() 之后：这里只清零状态并清空收队列，
+     由 Uart_Init 启动的 DMA1_Channel5 环形接收负责收 AT 响应（不另写中断）。
+     裸模块直接上电，不控 PWRKEY；上电约 3s 后状态机才开始探活。 */
+  Ml307_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -277,6 +289,7 @@ int main(void)
     /* Modbus_Poll();  暂时屏蔽：没接传感器时它每轮超时、err 一直涨，
        日志和 [STAT] 的 mb 字段都是噪音。接回传感器后去掉本行注释。 */
     LoRa_Task();       /* LoRa：收 $PING 回 $P,<seq>；每 2s 上报一帧 $D */
+    Ml307_Task();      /* 4G：攒行 + AT 状态机；READY 后每 2s 发一条演示 JSON */
     RC522_Task();      /* RFID：每 300ms 寻一次卡，读到新卡/换卡/拿开才打印 */
     FlashParam_Test(); /* 掉电参数测试：KEY_1 长按 +1 保存，KEY_2 长按恢复默认 */
     Buzzer_Task();     /* 蜂鸣器：推进非阻塞蜂鸣状态机 */
