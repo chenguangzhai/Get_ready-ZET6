@@ -4,6 +4,39 @@
 
 ---
 
+## 2026-12-11 21:14 — 4G 上行改用 Modbus 真实温湿度（光照占位）
+
+### 为什么
+
+用户 21:12 要求执行 21:05 定稿的「真数据替换演示值」方案：4G 链路已通，
+但网页温湿度还是写死的 26.5℃ / 60.0%；现场温湿度变送器已接在 UART4（9600）。
+
+### 改动
+
+- `Core/Src/main.c` — 主循环放开 `Modbus_Poll()`（原注释即"接回传感器后去掉本行注释"），
+  放在 `Ml307_Task()` 之前，同一轮里 4G 取到的就是最新采集值。
+- `Application/Middle/ML307/ml307.c` — `ml307_build_json()` 从 `Modbus_Data()` 取
+  `temp/humi`，float×10 四舍五入成 x10 整数；`ok_cnt == 0`（首帧前/传感器未接）时
+  退回兜底 26.5/60.0，避免上电闪 0；光照恒发占位 520，**不读 `mb->lux`**
+  （`MB_HAS_LIGHT=0` 时无效）。
+- `Application/Middle/ML307/ml307.h` — `ML307_DEMO_*` 改名为
+  `ML307_FALLBACK_*` / `ML307_LUX_PLACEHOLDER`，注释写明"兜底/占位，非真读数"。
+- `Application/Middle/Modbus/modbus_rtu.c` — `[MB]` 调试行加 `ok=%lu`，
+  验收时直接看 ok_cnt 是否在涨。
+- `Application/App/Cli/cli.c` — 帮助与回显里的"演示"改成"上报"。
+
+### 验证
+
+- 全工程 `arm-none-eabi-gcc -fsyntax-only -Wall -Wextra` 通过
+  （EIDE 自带 gcc 14.3.1 + builder.params 全部 -I）；仅 `uart_app.c:_write`
+  一条历史未用参数警告（非本次引入）。
+- **实机验收通过（2026-12-11 21:19，用户日志）**：`[MB] ok=21…58` 持续递增，
+  `raw0≈480`（湿度 48.0%）/`raw1≈247`（温度 24.7℃）→ 与现场室温一致，
+  网页温湿度随读实时刷新；同时段 `MQTTPUB`→`OK`→`puback 0` 连发 #4~#12 无失败；
+  光照恒 520（无传感器，预期）。覆盖的异常路径：传感器未接时 `ok_cnt=0` 退回 26.5/60.0。
+
+---
+
 ## 2026-12-11 20:29 — 4G 接入落地（ML307C）：删 WiFi 骨架、LoRa 让出 USART1
 
 ### 为什么

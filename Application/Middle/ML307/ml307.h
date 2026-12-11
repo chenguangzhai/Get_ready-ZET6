@@ -18,8 +18,8 @@
   *
   * ================== 本文件的分工 ==================
   *   和 wifi.c 同一个骨架：串口字节 → 攒行 → 按行认 OK/ERROR/URC → 状态机推进；
-  *   往上多做一步 MQTT 接入和 JSON 组包。业务数据（温湿度/光照）现在用固定演示值，
-  *   等 Modbus 接上后只改 ml307_build_json() 一处。
+  *   往上多做一步 MQTT 接入和 JSON 组包。温湿度取 Modbus 实测值（首帧前用兜底），
+  *   光照板上没有传感器，发固定占位值。
   */
 #ifndef __ML307_H
 #define __ML307_H
@@ -42,10 +42,14 @@
 #define ML307_REPORT_MS       2000U               /* MQTT 上报周期 */
 #define ML307_UART_CH         UART_Network        /* 走 uart_app 的 USART1 通道 */
 
-/* ================== 固定演示值（阶段 4 先这么发，接 Modbus 后删） ================== */
-#define ML307_DEMO_TEMP_X10   265                 /* 26.5℃，x10 避免浮点 */
-#define ML307_DEMO_HUMI_X10   600U                /* 60.0%RH */
-#define ML307_DEMO_LUX        520U                /* 520 lux */
+/* ================== 上报数值口径（2026-12-11 真数据替换演示值） ==================
+ * 温湿度：优先取 Modbus 实测值；下面两个只是「上电后还没收到第一帧」的兜底，
+ *         数值沿用旧演示值，不是真读数。
+ * 光照：板上没有光照传感器，恒发占位值 520，非真实读数（别当故障排查）。
+ */
+#define ML307_FALLBACK_TEMP_X10  265              /* 兜底 26.5℃，x10 避免浮点 */
+#define ML307_FALLBACK_HUMI_X10  600U             /* 兜底 60.0%RH */
+#define ML307_LUX_PLACEHOLDER    520U             /* 占位 520 lux（无光照传感器） */
 
 #define ML307_LOG_EN          1U                  /* 1 = 每行 AT 收发都 printf，调试用 */
 
@@ -89,7 +93,7 @@ uint32_t      Ml307_PubCount(void);
 void Ml307_PrintStat(void);
 
 /**
-  * 函    数：立即发一条演示 JSON（READY 且没有正在发的包时才生效）
+  * 函    数：立即发一条上报 JSON（真值/兜底，READY 且没有正在发的包时才生效）
   * 返 回 值：true = 已排上；false = 当前没就绪/上一包还没发完
   */
 bool Ml307_PublishDemo(void);

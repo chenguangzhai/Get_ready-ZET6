@@ -286,10 +286,10 @@ int main(void)
     Cli_Task();        /* 命令台：只处理已收到的字节，收不满一行立即返回 */
     Led_Heartbeat_Task(); /* LED1 每 500ms 翻转：板子活着的肉眼信号，卡死则停 */
     Adc_Knob_Task();   /* 旋钮：每 20ms 采一轮，LoRa 帧里的 mv 取的就是它 */
-    /* Modbus_Poll();  暂时屏蔽：没接传感器时它每轮超时、err 一直涨，
-       日志和 [STAT] 的 mb 字段都是噪音。接回传感器后去掉本行注释。 */
+    Modbus_Poll();     /* Modbus：UART4 温湿度传感器，非阻塞轮询；4G 上报取它的最新值
+                          （2026-12-11 真数据替换演示值，传感器已接好） */
     LoRa_Task();       /* LoRa：收 $PING 回 $P,<seq>；每 2s 上报一帧 $D */
-    Ml307_Task();      /* 4G：攒行 + AT 状态机；READY 后每 2s 发一条演示 JSON */
+    Ml307_Task();      /* 4G：攒行 + AT 状态机；READY 后每 2s 发一条上报 JSON */
     RC522_Task();      /* RFID：每 300ms 寻一次卡，读到新卡/换卡/拿开才打印 */
     FlashParam_Test(); /* 掉电参数测试：KEY_1 长按 +1 保存，KEY_2 长按恢复默认 */
     Buzzer_Task();     /* 蜂鸣器：推进非阻塞蜂鸣状态机 */

@@ -50,7 +50,7 @@ static const cli_cmd_t s_cmds[] =
   {"beep", Cmd_Beep, "响两声"},
   {"led",  Cmd_Led,  "led <1-3> 翻转对应 LED"},
   {"at",   Cmd_At,   "at <指令> 原样发给 4G 模块，如 at AT+CEREG?"},
-  {"ml307", Cmd_Ml307, "查询 4G 状态；ml307 pub 立即发一条演示帧"},
+  {"ml307", Cmd_Ml307, "查询 4G 状态；ml307 pub 立即发一条上报帧"},
 };
 
 #define CLI_CMD_COUNT  (sizeof(s_cmds) / sizeof(s_cmds[0]))
@@ -446,7 +446,7 @@ static void Cmd_At(int argc, char **argv)
 }
 
 /**
-  * 说    明：查 4G 状态；带 pub 参数时立刻补发一条演示 JSON（验收网页出数用）。
+  * 说    明：查 4G 状态；带 pub 参数时立刻补发一条上报 JSON（验收网页出数用）。
   */
 static void Cmd_Ml307(int argc, char **argv)
 {
@@ -454,7 +454,7 @@ static void Cmd_Ml307(int argc, char **argv)
   {
     if (Ml307_PublishDemo())
     {
-      printf("[CLI] ml307: 已排上一条演示上报\r\n");
+      printf("[CLI] ml307: 已排上一条上报\r\n");
     }
     else
     {

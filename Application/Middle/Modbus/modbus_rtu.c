@@ -195,7 +195,8 @@ static void mb_apply(uint8_t which, const uint16_t *regs, mb_data_t *out)
 
         if(which == 0U)
         {
-            printf("[MB] raw0=%u raw1=%u -> T%d.%d H%d.%d\r\n",
+            printf("[MB] ok=%lu raw0=%u raw1=%u -> T%d.%d H%d.%d\r\n",
+                   (unsigned long)out->ok_cnt,
                    (unsigned)regs[0], (unsigned)regs[1],
                    (int)(t10 / 10), (int)(t10 % 10),
                    (int)(h10 / 10), (int)(h10 % 10));

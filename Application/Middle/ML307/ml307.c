@@ -9,7 +9,7 @@
   *   → MQTT_CFG（clean / keepalive / pingreq / encoding 四条）
   *   → MQTT_CONN（AT+MQTTCONN，等 +MQTTURC: "conn",1,0）
   *   → MQTT_SUB（订 Clinet_team_1_1 + Client_team_1_1）
-  *   → READY（每 2s AT+MQTTPUB 一条演示 JSON）
+  *   → READY（每 2s AT+MQTTPUB 一条上报 JSON）
   * 任一步反复失败 → FAIL，等 5s 从 PROBE 重来。
   *
   * 关键 AT 行为（和 ESP-AT 不一样，别照抄）：
@@ -25,6 +25,7 @@
 
 #include "board.h"
 #include "flash_param.h"
+#include "modbus_rtu.h"   /* 温湿度真值从这里取（Modbus_Data） */
 
 /* ================== 内部参数 ================== */
 #define ML307_LINE_MAX        160U   /* 单行 AT 响应上限，超出丢弃 */
@@ -132,22 +133,36 @@ static void ml307_send_raw(const uint8_t *buf, uint16_t len)
 /* ================== 组包 ================== */
 
 /**
-  * 函    数：组演示 JSON（固定值 + Flash 里的 device_id）
+  * 函    数：组上报 JSON（温湿度取 Modbus 真值，光照发占位值）
   * 参    数：out/cap 输出缓冲及容量
   * 返 回 值：JSON 长度（不含结尾 0），0 = 失败
+  * 说    明：Modbus 一帧都没收到（ok_cnt == 0）时用兜底值顶上，
+  *           免得上电瞬间网页闪 0℃；首帧到手后自动切真值。
   */
 static uint16_t ml307_build_json(char *out, uint16_t cap)
 {
   const fp_params_t *p    = FlashParam_Get();
+  const mb_data_t   *mb   = Modbus_Data();
   uint16_t           dev  = (p != NULL) ? p->device_id : 1U;
-  int16_t            tx10 = ML307_DEMO_TEMP_X10;
-  uint16_t           hx10 = ML307_DEMO_HUMI_X10;
+  int16_t            tx10 = ML307_FALLBACK_TEMP_X10;
+  uint16_t           hx10 = ML307_FALLBACK_HUMI_X10;
   char               tbuf[12];
   int                n;
 
   if ((out == NULL) || (cap == 0U))
   {
     return 0U;
+  }
+
+  /* 有成功帧就用实测值：float 转 x10 整数（四舍五入），JSON 体积保持不变。
+     温度可能为负，四舍五入按符号取方向。 */
+  if ((mb != NULL) && (mb->ok_cnt > 0U))
+  {
+    float tf = mb->temp * 10.0f;
+    float hf = mb->humi * 10.0f;
+
+    tx10 = (int16_t)((tf >= 0.0f) ? (tf + 0.5f) : (tf - 0.5f));
+    hx10 = (uint16_t)(hf + 0.5f);
   }
 
   /* 温度是 x10 的整数，这里拼成 26.5 这种带一位小数的字符串，避免浮点 */
@@ -164,7 +179,7 @@ static uint16_t ml307_build_json(char *out, uint16_t cap)
                "{\"device_id\":%u,\"temp\":%s,\"humi\":%u.%u,\"light\":%u}",
                (unsigned)dev, tbuf,
                (unsigned)(hx10 / 10U), (unsigned)(hx10 % 10U),
-               (unsigned)ML307_DEMO_LUX);
+               (unsigned)ML307_LUX_PLACEHOLDER);
   if ((n <= 0) || (n >= (int)cap))
   {
     return 0U;
