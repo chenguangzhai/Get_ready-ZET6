@@ -4,6 +4,38 @@
 
 ---
 
+## 2026-12-11 12:25 — 蜂鸣器改走板级输出表（BUZZ），与 LED 统一
+
+### 问题
+
+蜂鸣器原来自己直接调 `HAL_GPIO_WritePin(BEEP_GPIO_Port, BEEP_Pin, ...)`，
+极性用 `buzzer.h` 里两个宏（`BUZZER_ACTIVE_LEVEL` / `BUZZER_IDLE_LEVEL`）单独定义。
+LED 走的是 `board.c` 的 `s_outport[]` 表（引脚 + 有效电平集中一处），两套机制并存：
+换板子要改两个地方，而且 CubeMX 把标签从 BEEP 改成 BUZZ 后，`buzzer.c` 里的
+`BEEP_Pin` 直接编不过。
+
+### 改动
+
+- `Application/BSP/Board/board.h` — 输出枚举加 `BUZZ = 3`（用户已加）。
+- `Application/BSP/Board/board.c` — `s_outport[BUZZ] = {BUZZ_GPIO_Port, BUZZ_Pin, 0}`，
+  第三列 `0` = 低电平有效（与 PB9 蜂鸣器一致）。
+- `Application/BSP/Buzzer/buzzer.c` — 四处操作全部换成板级接口：
+  `Board_GPIO_WritePin(BUZZ, true/false)`、`Board_GPIO_Toggle(BUZZ)`；
+  去掉 `#include "main.h"`（不再需要引脚宏）。
+- `Application/BSP/Buzzer/buzzer.h` — 删掉两个极性宏，注释改为"极性看 board.c 里 BUZZ 那格"。
+
+### 验证
+
+- `arm-none-eabi-gcc -fsyntax-only -Wall -Wextra` 全工程通过；
+  仅 `uart_app.c` 有 4 条历史遗留警告（`_write` 的 file 未用、`ch < 0` 恒假），与本次无关。
+- 实机待验：上电不响；CLI 发 `beep` 应响两声。
+
+### 注意
+
+- 现场若"上电一直响"，说明该板蜂鸣器是高电平有效：把 `board.c` 里 BUZZ 那行末尾的 `0` 改成 `1`。
+
+---
+
 ## 2026-12-10 17:15 — 新增串口命令台（Cli），测模块不用再改代码重烧
 
 ### 问题

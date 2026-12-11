@@ -83,8 +83,8 @@ void Error_Handler(void);
 #define RC522_MOSI_GPIO_Port GPIOB
 #define RC522_MISO_Pin GPIO_PIN_11
 #define RC522_MISO_GPIO_Port GPIOB
-#define BEEP_Pin GPIO_PIN_9
-#define BEEP_GPIO_Port GPIOB
+#define BUZZ_Pin GPIO_PIN_9
+#define BUZZ_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

@@ -3,13 +3,14 @@
   *
   * 引脚依据：智能节点原理图 B1 Buzzer + R68(2.2K) → PB9；官方同板例程
   * `相关例程/STM32控制PWM信号设备（调速风扇）/HARDWARE/BEEP/` 用同一个脚且低有效。
-  * PB9 已由 CubeMX 在 .ioc 里配成 GPIO_Output（标签 BEEP），MX_GPIO_Init() 生成，
-  * 本模块只做 On/Off 与蜂鸣状态机，不再自己开时钟/配 GPIO（符合"从 .ioc 加"规矩）。
+  * PB9 已由 CubeMX 在 .ioc 里配成 GPIO_Output（标签 BUZZ），MX_GPIO_Init() 生成。
+  *
+  * 2026-12-11：改为走板级输出表（board.c 的 s_outport[BUZZ]），不再直接操作 HAL。
+  * 好处与 LED 完全一致：极性集中在表里一处，业务层只关心"响 / 不响，
+  * 换板子只改 board.c 那一行，本文件一个字不用动。
   */
 #include "buzzer.h"
-#include "stm32f1xx_hal.h"
-#include "main.h"           /* 生成代码提供的 BEEP_Pin / BEEP_GPIO_Port */
-#include "board.h"          /* Board_Millis / Timer_Timeout：不直接碰 HAL_GetTick */
+#include "board.h"          /* Board_GPIO_WritePin / Toggle + Millis + Timer */
 
 static uint8_t s_inited;
 
@@ -22,7 +23,7 @@ static uint8_t s_inited;
   */
 void Buzzer_Init(void)
 {
-  HAL_GPIO_WritePin(BEEP_GPIO_Port, BEEP_Pin, BUZZER_IDLE_LEVEL);
+  Board_GPIO_WritePin(BUZZ, false);   /* false = 不响（具体电平由表里的极性决定） */
   s_inited = 1U;
 }
 
@@ -35,7 +36,7 @@ void Buzzer_Init(void)
 void Buzzer_On(void)
 {
   if (s_inited == 0U) { return; }
-  HAL_GPIO_WritePin(BEEP_GPIO_Port, BEEP_Pin, BUZZER_ACTIVE_LEVEL);
+  Board_GPIO_WritePin(BUZZ, true);
 }
 
 /**
@@ -47,7 +48,7 @@ void Buzzer_On(void)
 void Buzzer_Off(void)
 {
   if (s_inited == 0U) { return; }
-  HAL_GPIO_WritePin(BEEP_GPIO_Port, BEEP_Pin, BUZZER_IDLE_LEVEL);
+  Board_GPIO_WritePin(BUZZ, false);
 }
 
 /**
@@ -59,7 +60,7 @@ void Buzzer_Off(void)
 void Buzzer_Toggle(void)
 {
   if (s_inited == 0U) { return; }
-  HAL_GPIO_TogglePin(BEEP_GPIO_Port, BEEP_Pin);
+  Board_GPIO_Toggle(BUZZ);
 }
 
 /* 非阻塞蜂鸣状态：次数 + 当前阶段 + 阶段起点 */

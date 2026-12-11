@@ -24,6 +24,7 @@ typedef enum
 	LED1 = 0,
 	LED2 = 1,
   LED3 = 2,
+  BUZZ = 3,
 	Board_OUTPUT_CH_NUM			/* 输出通道总数，必须放最后 */
 } Board_OUTPUT_ch_t;
 

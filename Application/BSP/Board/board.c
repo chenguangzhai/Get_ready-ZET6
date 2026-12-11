@@ -26,7 +26,8 @@ typedef struct
 static BoardPort_OUTPUT_t s_outport[Board_OUTPUT_CH_NUM] ={
   {LED1_GPIO_Port, LED1_Pin, 0},  // LED1
   {LED2_GPIO_Port, LED2_Pin, 0},  // LED2
-  {LED3_GPIO_Port, LED3_Pin, 0}  // LED3
+  {LED3_GPIO_Port, LED3_Pin, 0},  // LED3
+  {BUZZ_GPIO_Port, BUZZ_Pin, 0}   // BUZZ
 };
 
 typedef struct
