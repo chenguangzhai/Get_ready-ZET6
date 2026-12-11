@@ -33,6 +33,13 @@ WiFi 骨架（ESP8266）就此移除，避免和 4G 抢同一个串口与编译�
 - EIDE rebuild（`unify_builder -p build/Debug/builder.params --rebuild`）通过，0 error / 0 warning；
   FLASH 36484 B / RAM 6512 B，生成 `build/Debug/ZET6_Project.hex`。
 - 演示载荷：`{"device_id":1,"temp":26.5,"humi":60.0,"light":520}`，每 2s 发到 `4G_team_1_1`。
+- **2026-12-11 20:40 上板全链路实测通过**（用户提供串口日志）：
+  `+MATREADY` → `+CPIN: READY` → `+CEREG: 1,"B710",…` → `+MIPCALL: 1,1,"10.31.250.241",…`
+  → `AT+MQTTCONN` OK → `+MQTTURC: "conn",1,0` → 双主题 `+MQTTSUB` 回执 →
+  `AT+MQTTPUB …,51` → `+MQTTPUB`/OK/`puback 0`，连续 7 包全成功。
+- **20:46 网页 `Tools/Web/index.html` 出数**（用户确认）：温度 26.5 / 湿度 60.0 / 光照 520 /
+  `device_id=7`（Flash 里的值），趋势图滚动。→ 4G 阶段 0~3 验收通过。
+- 20:48 代码已推 GitHub `620b9c5`（`main`，16 文件 +1369/−54）。
 
 ### 下一步
 
